@@ -1,0 +1,62 @@
+name: Build unsigned IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate app icon
+        run: python3 scripts/generate_icon.py
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned app
+        run: |
+          xcodebuild \
+            -project ParcelTracker.xcodeproj \
+            -scheme ParcelTracker \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package IPA
+        run: |
+          APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -1)
+          echo "App: $APP"
+          test -n "$APP"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry ParcelTracker-unsigned.ipa Payload
+          ls -lh ParcelTracker-unsigned.ipa
+
+      - name: Publish release with IPA
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v1.0-${{ github.run_number }}"
+          gh release create "$TAG" ParcelTracker-unsigned.ipa \
+            --title "Parcel Tracker IPA ($TAG)" \
+            --notes "Unsigned IPA — sign it with Sideloadly/AltStore using your Apple ID (free signing lasts 7 days)."
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ParcelTracker-unsigned-ipa
+          path: ParcelTracker-unsigned.ipa
