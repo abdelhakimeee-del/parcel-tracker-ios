@@ -9,3 +9,5 @@ GitHub Actions builds an **unsigned** `ParcelTracker-unsigned.ipa` on a macOS
 runner and publishes it as a Release asset. Sign/install it with
 Sideloadly or AltStore using your own Apple ID. Free Apple ID signing expires
 after 7 days and must be renewed.
+
+Build: v1.0
