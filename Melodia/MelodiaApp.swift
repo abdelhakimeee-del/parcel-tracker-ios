@@ -26,6 +26,9 @@ struct Track: Identifiable, Codable, Equatable, Hashable {
     var isPreview: Bool = false
     var youtubeID: String? = nil
     var isDownloadable: Bool? = nil
+    var genre: String? = nil
+    var year: String? = nil
+    var addedAt: Date? = nil
 
     var isLocal: Bool { localFileName != nil }
 
@@ -127,6 +130,35 @@ final class MusicStore: ObservableObject {
         return dir
     }
 
+    /// Newest additions first, everywhere songs are listed.
+    var songsNewestFirst: [Track] {
+        tracks.enumerated().sorted { a, b in
+            let da = a.element.addedAt ?? .distantPast
+            let db = b.element.addedAt ?? .distantPast
+            return da == db ? a.offset < b.offset : da > db
+        }.map { $0.element }
+    }
+
+    /// Best catalog match for a song, for filling missing metadata/artwork.
+    static func catalogMatch(term: String, title: String) async -> CatalogSong? {
+        var comps = URLComponents(string: "https://itunes.apple.com/search")!
+        comps.queryItems = [URLQueryItem(name: "term", value: term),
+                            URLQueryItem(name: "media", value: "music"),
+                            URLQueryItem(name: "entity", value: "song"),
+                            URLQueryItem(name: "limit", value: "10")]
+        guard let url = comps.url,
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              let resp = try? JSONDecoder().decode(CatalogResponse.self, from: data)
+        else { return nil }
+        func norm(_ t: String) -> String {
+            t.lowercased().folding(options: .diacriticInsensitive, locale: .current)
+        }
+        let wanted = norm(title)
+        return resp.results.first { norm($0.trackName) == wanted }
+            ?? resp.results.first { norm($0.trackName).contains(wanted) || wanted.contains(norm($0.trackName)) }
+            ?? resp.results.first
+    }
+
     /// Import audio files picked from the Files app. Copies them into
     /// Documents/Music so they survive relaunch, extracts title/artist/artwork,
     /// and skips duplicates (same filename + size already imported).
@@ -170,35 +202,102 @@ final class MusicStore: ObservableObject {
                 continue
             }
 
-            // Metadata from the copied file (no security scope needed anymore).
-            var title = (originalName as NSString).deletingPathExtension
-            var artist = "Unknown Artist"
+            // Smart metadata: embedded tags first (title/artist/album/
+            // artwork/genre/year across common, ID3 and iTunes keys),
+            // then filename inference, then catalog matching for gaps.
+            var title: String? = nil
+            var artist: String? = nil
+            var album: String? = nil
+            var genre: String? = nil
+            var year: String? = nil
             var artworkName: String? = nil
             let asset = AVURLAsset(url: dest)
-            if let items = try? await asset.load(.commonMetadata) {
-                for item in items {
-                    switch item.commonKey {
-                    case .commonKeyTitle:
-                        if let v = try? await item.load(.stringValue), !v.isEmpty { title = v }
-                    case .commonKeyArtist:
-                        if let v = try? await item.load(.stringValue), !v.isEmpty { artist = v }
-                    case .commonKeyArtwork:
-                        if let data = try? await item.load(.dataValue), !data.isEmpty {
-                            let name = (destName as NSString).deletingPathExtension + ".artwork.jpg"
-                            if (try? data.write(to: MusicStore.musicDirectory.appendingPathComponent(name))) != nil {
-                                artworkName = name
-                            }
+            let allItems = (try? await asset.load(.metadata)) ?? []
+            let commonItems = (try? await asset.load(.commonMetadata)) ?? []
+            for item in commonItems + allItems {
+                let text = (try? await item.load(.stringValue))?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                func setIfEmpty(_ slot: inout String?) {
+                    if slot == nil, let text, !text.isEmpty { slot = text }
+                }
+                switch item.commonKey {
+                case .commonKeyTitle: setIfEmpty(&title)
+                case .commonKeyArtist: setIfEmpty(&artist)
+                case .commonKeyAlbumName: setIfEmpty(&album)
+                case .commonKeyType: setIfEmpty(&genre)
+                case .commonKeyCreationDate:
+                    if year == nil, let text, text.count >= 4 { year = String(text.prefix(4)) }
+                case .commonKeyArtwork:
+                    if artworkName == nil, let data = try? await item.load(.dataValue), !data.isEmpty {
+                        let name = (destName as NSString).deletingPathExtension + ".artwork.jpg"
+                        if (try? data.write(to: MusicStore.musicDirectory.appendingPathComponent(name))) != nil {
+                            artworkName = name
                         }
-                    default:
-                        break
                     }
+                default: break
+                }
+                switch item.identifier {
+                case .id3MetadataSongName, .iTunesMetadataSongName: setIfEmpty(&title)
+                case .id3MetadataLeadPerformer, .id3MetadataBand, .iTunesMetadataArtist: setIfEmpty(&artist)
+                case .id3MetadataAlbumTitle, .iTunesMetadataAlbum: setIfEmpty(&album)
+                case .id3MetadataGenre, .iTunesMetadataGenre: setIfEmpty(&genre)
+                case .id3MetadataYear, .id3MetadataRecordingTime, .iTunesMetadataReleaseDate:
+                    if year == nil, let text, text.count >= 4 { year = String(text.prefix(4)) }
+                case .iTunesMetadataCoverArt:
+                    if artworkName == nil, let data = try? await item.load(.dataValue), !data.isEmpty {
+                        let name = (destName as NSString).deletingPathExtension + ".artwork.jpg"
+                        if (try? data.write(to: MusicStore.musicDirectory.appendingPathComponent(name))) != nil {
+                            artworkName = name
+                        }
+                    }
+                default: break
                 }
             }
-
-            let hue = Double(abs(title.hashValue) % 100) / 100.0
-            added.append(Track(title: title, artist: artist, urlString: "",
-                               hue: hue, localFileName: destName,
-                               artworkFileName: artworkName, fileSize: size))
+            // Filename inference: "Artist - Title", "01. Artist – Title (Official Audio)"…
+            var fileBase = (originalName as NSString).deletingPathExtension
+                .replacingOccurrences(of: "_", with: " ")
+            for junk in ["(official audio)", "(official video)", "(official music video)",
+                         "[official audio]", "[official video]", "(lyrics)", "(audio)",
+                         "(clip officiel)", "(audio officiel)"] {
+                fileBase = fileBase.replacingOccurrences(of: junk, with: "", options: .caseInsensitive)
+            }
+            fileBase = fileBase.trimmingCharacters(in: .whitespaces)
+            if let range = fileBase.range(of: #"^\d{1,3}[\.\-\)]\s*"#, options: .regularExpression) {
+                fileBase.removeSubrange(range)
+            }
+            var fileArtist: String? = nil
+            var fileTitle = fileBase
+            for sep in [" - ", " – ", " — ", " | "] where fileBase.contains(sep) {
+                let parts = fileBase.components(separatedBy: sep)
+                if parts.count >= 2 {
+                    fileArtist = parts[0].trimmingCharacters(in: .whitespaces)
+                    fileTitle = parts.dropFirst().joined(separator: sep)
+                        .trimmingCharacters(in: .whitespaces)
+                }
+                break
+            }
+            if title == nil { title = fileTitle }
+            if artist == nil { artist = fileArtist }
+            // Catalog matching fills whatever is still missing.
+            var artworkURL: String? = nil
+            if album == nil || genre == nil || year == nil || artworkName == nil || artist == nil {
+                let term = [artist, title].compactMap { $0 }.joined(separator: " ")
+                if let match = await MusicStore.catalogMatch(term: term, title: title ?? "") {
+                    if artist == nil { artist = match.artistName }
+                    if album == nil { album = match.collectionName }
+                    if genre == nil { genre = match.primaryGenreName }
+                    if year == nil, let rel = match.releaseDate { year = String(rel.prefix(4)) }
+                    if artworkName == nil { artworkURL = match.artworkLarge }
+                }
+            }
+            let finalTitle = title ?? fileBase
+            let hue = Double(abs(finalTitle.hashValue) % 100) / 100.0
+            added.append(Track(title: finalTitle, artist: artist ?? "Unknown Artist", urlString: "",
+                               hue: hue, album: album, localFileName: destName,
+                               artworkFileName: artworkName, fileSize: size,
+                               artworkURLString: artworkURL,
+                               genre: genre, year: year,
+                               addedAt: Date().addingTimeInterval(Double(added.count))))
         }
         if !added.isEmpty {
             tracks.insert(contentsOf: added, at: 0)
@@ -209,7 +308,7 @@ final class MusicStore: ObservableObject {
     func addTrack(title: String, artist: String, url: String, lyrics: String) {
         let hue = Double(abs(title.hashValue) % 100) / 100.0
         tracks.insert(Track(title: title, artist: artist.isEmpty ? "Unknown Artist" : artist,
-                            urlString: url, lyrics: lyrics, hue: hue), at: 0)
+                            urlString: url, lyrics: lyrics, hue: hue, addedAt: Date()), at: 0)
     }
 
     @discardableResult
@@ -217,9 +316,11 @@ final class MusicStore: ObservableObject {
         if let existing = tracks.first(where: { $0.urlString == t.urlString && !$0.urlString.isEmpty }) {
             return existing
         }
-        tracks.insert(t, at: 0)
+        var stamped = t
+        if stamped.addedAt == nil { stamped.addedAt = Date() }
+        tracks.insert(stamped, at: 0)
         save()
-        return t
+        return stamped
     }
 
     /// Download a full song (direct MP3 link or Audius free track) for offline playback.
@@ -634,31 +735,43 @@ struct TrackRow: View {
     var isCurrent: Bool { player.current?.id == track.id }
 
     var body: some View {
-        HStack(spacing: 12) {
-            Artwork(track: track, size: 52, playing: isCurrent && player.isPlaying)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(track.title).font(.body.weight(isCurrent ? .semibold : .regular))
-                    .foregroundStyle(isCurrent ? Color.pink : .primary).lineLimit(1)
-                Text(track.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-                if track.isExample {
-                    Text("Free Example").font(.caption2.weight(.semibold)).foregroundStyle(.pink)
+        // Compact Spotify-style row: small rounded artwork, neat type,
+        // small elegant actions, no oversized blocks.
+        HStack(spacing: 11) {
+            Artwork(track: track, size: 44, playing: isCurrent && player.isPlaying)
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(track.title)
+                    .font(.system(size: 15, weight: isCurrent ? .semibold : .medium))
+                    .foregroundStyle(isCurrent ? Color.pink : .primary)
+                    .lineLimit(1)
+                let detail = [track.album, track.year, track.genre]
+                    .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " • ")
+                Text(detail.isEmpty ? track.artist : "\(track.artist) • \(detail)")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                if track.isPreview {
+                    Text("PREVIEW 30s").font(.system(size: 10, weight: .bold)).foregroundStyle(.pink)
                 } else if track.youtubeID != nil {
-                    Text("YouTube • Full Song").font(.caption2.weight(.semibold)).foregroundStyle(.red)
-                } else if track.isLocal {
-                    Text("Downloaded • Offline").font(.caption2.weight(.semibold)).foregroundStyle(.green)
-                } else if track.isPreview {
-                    Text("PREVIEW 30s").font(.caption2.weight(.semibold)).foregroundStyle(.pink)
+                    Text("Full Song").font(.system(size: 10, weight: .bold)).foregroundStyle(.red)
+                } else if track.isLocal && !track.urlString.isEmpty {
+                    Text("Downloaded").font(.system(size: 10, weight: .bold)).foregroundStyle(.green)
                 }
             }
-            Spacer()
+            Spacer(minLength: 6)
             if let p = store.downloadProgress[track.id] {
-                ProgressView(value: p).frame(width: 44)
+                ProgressView(value: p).frame(width: 34)
             } else if track.localFileName == nil && !track.isPreview && track.youtubeID == nil && !track.urlString.isEmpty {
                 Button { store.downloadTrack(track) } label: {
-                    Label("Download", systemImage: "arrow.down.circle.fill").font(.caption.weight(.semibold)).foregroundStyle(.pink)
+                    Image(systemName: "arrow.down.circle")
+                        .font(.system(size: 18, weight: .regular))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 32, height: 36)
                 }.buttonStyle(.plain)
             } else if track.isLocal && !track.urlString.isEmpty {
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 15)).foregroundStyle(.green)
             }
             if isCurrent { Equalizer(playing: player.isPlaying) }
             Button {
@@ -667,13 +780,15 @@ struct TrackRow: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { heartPop = false }
             } label: {
                 Image(systemName: store.favorites.contains(track.id) ? "heart.fill" : "heart")
+                    .font(.system(size: 17, weight: .regular))
                     .foregroundStyle(store.favorites.contains(track.id) ? .pink : .secondary)
+                    .frame(width: 32, height: 36)
                     .scaleEffect(heartPop ? 1.45 : 1.0)
                     .animation(.spring(response: 0.3, dampingFraction: 0.45), value: heartPop)
             }
             .buttonStyle(.plain)
         }
-        .padding(.vertical, 5)
+        .padding(.vertical, 3)
         .contentShape(Rectangle())
         .onTapGesture {
             withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
@@ -958,7 +1073,7 @@ struct LibraryView: View {
                     NavigationLink { DownloadedView() } label: { libraryRow("Downloaded", "arrow.down.circle.fill") }
                 }
                 Section("Recently Added") {
-                    ForEach(store.tracks.prefix(10)) { t in TrackRow(track: t, queue: store.tracks) }
+                    ForEach(store.songsNewestFirst.prefix(10)) { t in TrackRow(track: t, queue: store.songsNewestFirst) }
                 }
             }
             .listStyle(.plain)
@@ -1141,7 +1256,7 @@ struct AddTrackView: View {
 
 struct SongsView: View {
     @EnvironmentObject var store: MusicStore
-    var body: some View { TrackList(tracks: store.tracks).navigationTitle("Songs") }
+    var body: some View { TrackList(tracks: store.songsNewestFirst).navigationTitle("Songs") }
 }
 struct DownloadedView: View {
     @EnvironmentObject var store: MusicStore
@@ -1150,7 +1265,7 @@ struct DownloadedView: View {
             if store.tracks.filter(\.isLocal).isEmpty {
                 ContentUnavailableView("No downloads", systemImage: "arrow.down.circle",
                     description: Text("Download songs to listen offline."))
-            } else { TrackList(tracks: store.tracks.filter(\.isLocal)) }
+            } else { TrackList(tracks: store.songsNewestFirst.filter(\.isLocal)) }
         }.navigationTitle("Downloaded")
     }
 }
@@ -1326,7 +1441,7 @@ struct PlaylistDetail: View {
                         Button {
                             if let i = store.playlists.firstIndex(where: { $0.id == playlistID }),
                                !store.playlists[i].trackIDs.contains(t.id) {
-                                store.playlists[i].trackIDs.append(t.id)
+                                store.playlists[i].trackIDs.insert(t.id, at: 0)
                             }
                             showPicker = false
                         } label: {
@@ -1529,6 +1644,8 @@ struct CatalogSong: Identifiable, Decodable {
     var collectionName: String?
     var artworkUrl100: String?
     var previewUrl: String?
+    var primaryGenreName: String?
+    var releaseDate: String?
     var id: Int { trackId }
     var artworkLarge: String? {
         artworkUrl100?.replacingOccurrences(of: "100x100bb", with: "600x600bb")
@@ -1536,7 +1653,8 @@ struct CatalogSong: Identifiable, Decodable {
     func asTrack() -> Track {
         Track(title: trackName, artist: artistName, urlString: previewUrl ?? "",
               hue: Double(abs(trackName.hashValue) % 100) / 100.0,
-              album: collectionName, artworkURLString: artworkLarge, isPreview: true)
+              album: collectionName, artworkURLString: artworkLarge, isPreview: true,
+              genre: primaryGenreName, year: releaseDate.map { String($0.prefix(4)) })
     }
 }
 
@@ -1658,7 +1776,7 @@ struct SearchView: View {
         let track = store.addCatalogTrack(t)
         if let playlist, let i = store.playlists.firstIndex(where: { $0.id == playlist.id }),
            !store.playlists[i].trackIDs.contains(track.id) {
-            store.playlists[i].trackIDs.append(track.id); store.save()
+            store.playlists[i].trackIDs.insert(track.id, at: 0); store.save()
         }
     }
 
@@ -1757,7 +1875,7 @@ struct SearchView: View {
         addedIDs.insert(song.trackId)
         if let playlist, let i = store.playlists.firstIndex(where: { $0.id == playlist.id }),
            !store.playlists[i].trackIDs.contains(track.id) {
-            store.playlists[i].trackIDs.append(track.id)
+            store.playlists[i].trackIDs.insert(track.id, at: 0)
             store.save()
         }
     }
