@@ -1723,7 +1723,7 @@ struct HomeView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
+                VStack(alignment: .leading, spacing: 20) {
                     GeometryReader { geo in
                         Color.clear
                             .onChange(of: geo.frame(in: .named("homeScroll")).minY) { _, y in
@@ -1769,13 +1769,15 @@ struct HomeView: View {
                         allSongsSection
                     }
                 }
-                .padding(20)
+                .padding(.horizontal, 20)
+                .padding(.top, 2)
                 .padding(.bottom, 150)
                 .opacity(appeared ? 1 : 0)
                 .offset(y: appeared ? 0 : 14)
             }
             .coordinateSpace(name: "homeScroll")
             .navigationTitle("Melodia")
+            .navigationBarTitleDisplayMode(.large)
             .toolbar {
                 Button { showSettings = true } label: { Image(systemName: "gearshape.fill") }
             }
@@ -2317,6 +2319,7 @@ struct LibraryView: View {
             }
             .listStyle(.plain)
                 .navigationTitle("Library")
+            .navigationBarTitleDisplayMode(.large)
                 .toolbar {
                     ToolbarItemGroup(placement: .topBarTrailing) {
                         Button { showImporter = true } label: {
@@ -2729,6 +2732,7 @@ struct FavoritesView: View {
                 }
             }
             .navigationTitle("Favorites")
+            .navigationBarTitleDisplayMode(.large)
     }
 }
 
@@ -3090,6 +3094,7 @@ struct SearchView: View {
                 }
             }
             .navigationTitle("Search")
+            .navigationBarTitleDisplayMode(.large)
             .searchable(text: $query, prompt: "Songs, artists, albums")
             .task(id: query) {
                 // Live autocomplete: catalog first (fast, with covers),
@@ -3798,6 +3803,7 @@ struct DownloadView: View {
                 .padding(.bottom, 90)
             }
             .navigationTitle("Download")
+            .navigationBarTitleDisplayMode(.large)
         }
     }
 
