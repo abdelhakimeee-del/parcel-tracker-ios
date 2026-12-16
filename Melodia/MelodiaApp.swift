@@ -4021,6 +4021,8 @@ struct FullPlayer: View {
     var dismiss: () -> Void
     @State private var showLyrics = false
     @State private var showQueue = false
+    @State private var showSongSettings = false
+    @State private var showEditSong = false
     @State private var dragOffset: CGFloat = 0
     @State private var appeared = false
     @State private var fetchedLyrics: String? = nil
@@ -4221,6 +4223,10 @@ struct FullPlayer: View {
                             bottomButton(icon: "list.bullet", label: "Queue") {
                                 showQueue = true
                             }
+                            Spacer()
+                            bottomButton(icon: "slider.horizontal.3", label: "Settings") {
+                                showSongSettings = true
+                            }
                         }
                         .padding(.bottom, 22)
                     }
@@ -4249,6 +4255,10 @@ struct FullPlayer: View {
         }
         .sheet(isPresented: $showLyrics) { lyricsSheet }
         .sheet(isPresented: $showQueue) { queueSheet }
+        .sheet(isPresented: $showSongSettings) { songSettingsSheet }
+        .sheet(isPresented: $showEditSong) {
+            if let t = player.current { EditTrackView(track: t) }
+        }
     }
 
     func bottomButton(icon: String, label: String, action: @escaping () -> Void) -> some View {
@@ -4265,6 +4275,91 @@ struct FullPlayer: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+    }
+
+    // MARK: Song settings (edit, playlists, download, share, delete)
+    @ViewBuilder var songSettingsSheet: some View {
+        NavigationStack {
+            List {
+                if let t = player.current {
+                    Section {
+                        HStack(spacing: 12) {
+                            Artwork(track: t, size: 52)
+                                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(t.title).font(.headline).lineLimit(1)
+                                Text(t.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                        }
+                    }
+                    Section {
+                        Button {
+                            showSongSettings = false
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { showEditSong = true }
+                        } label: { Label("Edit Title, Artist & Cover", systemImage: "pencil") }
+                        Button { store.toggleFavorite(t) } label: {
+                            Label(store.favorites.contains(t.id) ? "Remove from Favorites" : "Add to Favorites",
+                                  systemImage: store.favorites.contains(t.id) ? "heart.fill" : "heart")
+                        }
+                    }
+                    Section("Add to Playlist") {
+                        if store.playlists.isEmpty {
+                            Text("No playlists yet").foregroundStyle(.secondary)
+                        }
+                        ForEach(store.playlists) { pl in
+                            Button {
+                                let saved = store.addCatalogTrack(t)
+                                if let i = store.playlists.firstIndex(where: { $0.id == pl.id }),
+                                   !store.playlists[i].trackIDs.contains(saved.id) {
+                                    store.playlists[i].trackIDs.insert(saved.id, at: 0); store.save()
+                                }
+                                showSongSettings = false
+                            } label: { Label(pl.name, systemImage: "list.bullet") }
+                        }
+                    }
+                    Section {
+                        if t.localFileName != nil {
+                            Label("Downloaded • Offline", systemImage: "checkmark.circle.fill")
+                                .foregroundStyle(.green)
+                            Button(role: .destructive) {
+                                store.removeDownload(t); showSongSettings = false
+                            } label: { Label("Remove Download", systemImage: "trash.slash") }
+                        } else if store.downloadProgress[t.id] != nil {
+                            HStack {
+                                ProgressView(value: store.downloadProgress[t.id] ?? 0)
+                                Text("Downloading…")
+                            }
+                        } else {
+                            Button {
+                                if !t.isPreview && t.youtubeID == nil && !t.urlString.isEmpty {
+                                    store.downloadTrack(t)
+                                } else {
+                                    _ = store.addCatalogTrack(t)
+                                    player.notice = "Saved to your Library. This source does not allow file downloading, so the song plays inside Melodia; direct MP3/M4A and Free Full songs download for offline."
+                                }
+                                showSongSettings = false
+                            } label: { Label("Download", systemImage: "arrow.down.circle.fill") }
+                        }
+                        ShareLink(item: "\(t.title) — \(t.artist)\n\(t.urlString)") {
+                            Label("Share Song", systemImage: "square.and.arrow.up")
+                        }
+                    }
+                    if store.tracks.contains(where: { $0.id == t.id }) {
+                        Section {
+                            Button(role: .destructive) {
+                                store.deleteTrack(t); showSongSettings = false; dismiss()
+                            } label: { Label("Delete from Library", systemImage: "trash") }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Song Settings")
+            .toolbar {
+                Button("Done") { showSongSettings = false }
+            }
+        }
+        .presentationBackground(.ultraThinMaterial)
+        .presentationDetents([.medium, .large])
     }
 
     // MARK: Lyrics sheet (embedded lyrics, else fetched from LRCLIB)
