@@ -440,6 +440,8 @@ final class Player: ObservableObject {
     private var tickCount = 0
     weak var store: MusicStore?
     weak var webView: WKWebView?
+    private var lastYTState = -2
+    private var ytSeekWork: DispatchWorkItem?
     var isYouTube: Bool { current?.youtubeID != nil }
 
     init() {
@@ -569,10 +571,38 @@ final class Player: ObservableObject {
         updateNowPlaying()
     }
 
+    /// Native-feel playback: Melodia's own controls drive the official
+    /// embedded player behind the scenes; no YouTube page is ever shown.
+    func youtubeJS(_ js: String) {
+        webView?.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    func handleYouTube(state: Int, time: Double, duration ytDuration: Double) {
+        guard isYouTube else { return }
+        if ytDuration > 0 { duration = ytDuration }
+        if time >= 0 { progress = time }
+        let stateChanged = state != lastYTState
+        lastYTState = state
+        switch state {
+        case 1: // playing
+            if !isPlaying { withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) { isPlaying = true } }
+        case 2: // paused
+            if isPlaying { withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) { isPlaying = false } }
+        case 0: // ended
+            next(auto: true)
+            return
+        default:
+            break
+        }
+        // Time reports arrive twice a second; refreshing Now Playing that
+        // often is wasteful, so only do it on real state changes.
+        if stateChanged { updateNowPlaying() }
+    }
+
     func toggle() {
         if isYouTube {
             let cmd = isPlaying ? "pauseVideo" : "playVideo"
-            webView?.evaluateJavaScript("document.querySelector('iframe').contentWindow.postMessage(JSON.stringify({event:'command',func:'\(cmd)',args:[]}),'*')")
+            youtubeJS("if(window.melodiaPlayer&&window.melodiaPlayer.\(cmd)){window.melodiaPlayer.\(cmd)();}")
             withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) { isPlaying.toggle() }
             updateNowPlaying()
             return
@@ -614,6 +644,17 @@ final class Player: ObservableObject {
     }
 
     func seek(to seconds: Double) {
+        if isYouTube {
+            progress = seconds
+            ytSeekWork?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                self?.youtubeJS("if(window.melodiaPlayer&&window.melodiaPlayer.seekTo){window.melodiaPlayer.seekTo(\(seconds),true);}")
+                self?.updateNowPlaying()
+            }
+            ytSeekWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+            return
+        }
         avPlayer?.seek(to: CMTime(seconds: seconds, preferredTimescale: 600))
         progress = seconds
     }
@@ -753,6 +794,16 @@ struct RootView: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
+            // Official embedded playback engine, kept behind Melodia's own
+            // interface so tapping a song simply starts singing inside
+            // Melodia (artwork, controls, mini-player, Now Playing).
+            if let vid = player.current?.youtubeID {
+                YouTubePlayerView(videoID: vid)
+                    .frame(width: 320, height: 180)
+                    .opacity(0.01)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
             TabView(selection: $tab) {
                 HomeView().tag(0)
                     .tabItem { Label("Home", systemImage: "play.circle.fill") }
@@ -1234,7 +1285,7 @@ struct SettingsView: View {
                     }
                 }
                 Section("About") {
-                    Text("Melodia plays full songs from YouTube with the official player, your Files and MP3 links, and free Audius songs you can download for offline listening.")
+                    Text("Melodia plays full songs right inside the app, plus your Files and MP3 links, and free songs you can download for offline listening.")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
             }
@@ -1925,7 +1976,7 @@ struct SearchView: View {
                     TrackList(tracks: libraryResults)
                 } else if scope == 0 {
                     fullList(tracks: youtube, emptyTitle: "Search any song", error: youtubeError, isSearching: youtubeSearching,
-                             footer: "Full songs from the artists, found across sources and played inside Melodia with the official YouTube player. Offline download is for your files, MP3 links and Free Full songs.")
+                             footer: "Tap any song and it starts playing right here in Melodia. Offline download is for your files, MP3 links and Free Full songs.")
                 } else if scope == 1 {
                     fullList(tracks: audius, emptyTitle: "Search free full songs",
                              footer: "Full songs from Audius, a free music platform. Tap the download icon to save for offline listening.")
@@ -2173,30 +2224,81 @@ struct RoutePicker: UIViewRepresentable {
 struct YouTubePlayerView: UIViewRepresentable {
     @EnvironmentObject var player: Player
     let videoID: String
+
+    func makeCoordinator() -> Coordinator { Coordinator(player: player) }
+
+    final class Coordinator: NSObject, WKScriptMessageHandler {
+        weak var player: Player?
+        var loadedID: String? = nil
+        init(player: Player) { self.player = player }
+        func userContentController(_ controller: WKUserContentController,
+                                   didReceive message: WKScriptMessage) {
+            guard let body = message.body as? [String: Any] else { return }
+            let state = (body["state"] as? NSNumber)?.intValue ?? -2
+            let time = (body["time"] as? NSNumber)?.doubleValue ?? -1
+            let duration = (body["duration"] as? NSNumber)?.doubleValue ?? 0
+            DispatchQueue.main.async { [weak self] in
+                self?.player?.handleYouTube(state: state, time: time, duration: duration)
+            }
+        }
+    }
+
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
+        config.userContentController.add(context.coordinator, name: "melodia")
         let web = WKWebView(frame: .zero, configuration: config)
         web.scrollView.isScrollEnabled = false
         web.isOpaque = false
         web.backgroundColor = .clear
         player.webView = web
         load(web)
+        context.coordinator.loadedID = videoID
         return web
     }
+
     func updateUIView(_ web: WKWebView, context: Context) {
         player.webView = web
-        if context.coordinator.loadedID != videoID { load(web); context.coordinator.loadedID = videoID }
+        context.coordinator.player = player
+        if context.coordinator.loadedID != videoID {
+            load(web)
+            context.coordinator.loadedID = videoID
+        }
     }
-    func makeCoordinator() -> Coordinator { Coordinator() }
-    final class Coordinator { var loadedID: String? = nil }
+
     private func load(_ web: WKWebView) {
+        // Official IFrame player with its chrome disabled; Melodia's own
+        // artwork and controls are the only interface the user sees.
+        // State/time are reported back so progress, seek, next/previous
+        // and Now Playing stay in sync.
         let html = """
         <html><head><meta name="viewport" content="width=device-width, initial-scale=1">
-        <style>html,body{margin:0;background:#000;height:100%}iframe{width:100%;height:100%;border:0}</style></head>
-        <body><iframe src="https://www.youtube-nocookie.com/embed/\(videoID)?playsinline=1&autoplay=1&rel=0&enablejsapi=1"
-        allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe></body></html>
+        <style>html,body{margin:0;background:#000;height:100%}#p{width:100%;height:100%}</style>
+        <script src="https://www.youtube.com/iframe_api"></script></head>
+        <body><div id="p"></div><script>
+        var melodiaPlayer=null;
+        function report(state){
+          try{
+            var t=melodiaPlayer&&melodiaPlayer.getCurrentTime?melodiaPlayer.getCurrentTime():-1;
+            var d=melodiaPlayer&&melodiaPlayer.getDuration?melodiaPlayer.getDuration():0;
+            window.webkit.messageHandlers.melodia.postMessage({state:state,time:t,duration:d});
+          }catch(e){}
+        }
+        function onYouTubeIframeAPIReady(){
+          melodiaPlayer=new YT.Player('p',{
+            host:'https://www.youtube-nocookie.com',
+            videoId:'\(videoID)',
+            playerVars:{autoplay:1,controls:0,disablekb:1,fs:0,modestbranding:1,
+                        rel:0,playsinline:1,iv_load_policy:3},
+            events:{
+              onReady:function(e){e.target.playVideo();report(1);
+                setInterval(function(){report(e.target.getPlayerState());},500);},
+              onStateChange:function(e){report(e.data);}
+            }});
+          window.melodiaPlayer=melodiaPlayer;
+        }
+        </script></body></html>
         """
         web.loadHTMLString(html, baseURL: URL(string: "https://www.youtube-nocookie.com"))
     }
@@ -2326,16 +2428,7 @@ struct FullPlayer: View {
                         Capsule().fill(.white.opacity(0.45)).frame(width: 40, height: 5)
                             .padding(.top, 10).padding(.bottom, 18)
 
-                        if let vid = t.youtubeID {
-                            YouTubePlayerView(videoID: vid)
-                                .frame(width: artSize, height: artSize * 0.72)
-                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                                .shadow(color: .black.opacity(0.5), radius: 24, y: 14)
-                                .scaleEffect(player.isPlaying ? 1.0 : 0.94)
-                                .animation(.spring(response: 0.55, dampingFraction: 0.8),
-                                           value: player.isPlaying)
-                        } else {
-                            Artwork(track: t, size: artSize, playing: player.isPlaying)
+                        Artwork(track: t, size: artSize, playing: player.isPlaying)
                                 .matchedGeometryEffect(id: "artwork", in: namespace)
                                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                                 .shadow(color: .black.opacity(0.55), radius: 28, y: 16)
@@ -2344,7 +2437,6 @@ struct FullPlayer: View {
                                 .animation(.spring(response: 0.6, dampingFraction: 0.78),
                                            value: player.isPlaying)
                                 .onTapGesture(count: 2) { store.toggleFavorite(t) }
-                        }
 
                         // Title / artist left, favorite right — Apple Music style.
                         HStack(alignment: .center, spacing: 12) {
