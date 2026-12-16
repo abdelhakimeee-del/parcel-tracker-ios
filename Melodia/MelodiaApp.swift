@@ -939,11 +939,6 @@ struct Artwork: View {
         }
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: size * 0.18, style: .continuous))
-        .shadow(color: .black.opacity(0.38), radius: playing ? 22 : 10, y: 10)
-        .scaleEffect(playing && pulse ? 1.035 : 1.0)
-        .animation(playing ? .easeInOut(duration: 0.9).repeatForever(autoreverses: true) : .default,
-                   value: pulse)
-        .onAppear { pulse = true }
     }
 }
 
