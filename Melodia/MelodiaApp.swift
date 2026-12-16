@@ -592,8 +592,23 @@ final class Player: ObservableObject {
     var isYouTube: Bool { current?.youtubeID != nil }
 
     init() {
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
-        try? AVAudioSession.sharedInstance().setActive(true)
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
+        try? AVAudioSession.sharedInstance().setActive(true, options: [])
+        NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+            guard let self,
+                  let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  AVAudioSession.InterruptionType(rawValue: type) == .ended,
+                  self.wantPlaying else { return }
+            try? AVAudioSession.sharedInstance().setActive(true)
+            if self.isYouTube {
+                self.youtubeJS("if(window.melodiaPlayer){window.melodiaPlayer.playVideo();}")
+            } else {
+                self.avPlayer?.playImmediately(atRate: 1.0)
+            }
+            self.isPlaying = true
+            self.updateNowPlaying()
+        }
         UIApplication.shared.beginReceivingRemoteControlEvents()
         let center = MPRemoteCommandCenter.shared()
         center.playCommand.addTarget { [weak self] _ in
@@ -722,7 +737,8 @@ final class Player: ObservableObject {
 
     private func start(_ track: Track) {
         wantPlaying = true
-        try? AVAudioSession.sharedInstance().setActive(true)
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
+        try? AVAudioSession.sharedInstance().setActive(true, options: [])
         if track.youtubeID != nil {
             avPlayer?.pause(); avPlayer = nil
             let sameSong = current?.youtubeID == track.youtubeID
@@ -1790,6 +1806,18 @@ struct HomeView: View {
                             }
                     }
                     .frame(height: 0)
+                    HStack(alignment: .center) {
+                        Text("Melodia").font(.system(size: 34, weight: .bold))
+                        Spacer()
+                        Button { showSettings = true } label: {
+                            Image(systemName: "gearshape.fill")
+                                .font(.system(size: 18, weight: .semibold))
+                                .foregroundStyle(.pink)
+                                .frame(width: 42, height: 42)
+                                .liquidGlass(radius: 999)
+                        }
+                        .buttonStyle(.plain)
+                    }
                     // Top chips, Spotify-style content, Apple Music look.
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 9) {
@@ -1835,11 +1863,7 @@ struct HomeView: View {
                 .offset(y: appeared ? 0 : 14)
             }
             .coordinateSpace(name: "homeScroll")
-            .navigationTitle("Melodia")
-            .navigationBarTitleDisplayMode(.large)
-            .toolbar {
-                Button { showSettings = true } label: { Image(systemName: "gearshape.fill") }
-            }
+            .navigationBarHidden(true)
             .sheet(isPresented: $showSettings) { SettingsView().environmentObject(player).environmentObject(store) }
             .task { await loadHome() }
             .onAppear {
@@ -2374,6 +2398,24 @@ struct LibraryView: View {
         NavigationStack {
             List {
                 Section {
+                    HStack(alignment: .center) {
+                        Text("Library").font(.system(size: 34, weight: .bold))
+                        Spacer()
+                        Button { showImporter = true } label: {
+                            Image(systemName: "folder.badge.plus")
+                                .font(.system(size: 17, weight: .semibold)).foregroundStyle(.pink)
+                                .frame(width: 42, height: 42).liquidGlass(radius: 999)
+                        }.buttonStyle(.plain)
+                        Button { showAdd = true } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: 17, weight: .bold)).foregroundStyle(.pink)
+                                .frame(width: 42, height: 42).liquidGlass(radius: 999)
+                        }.buttonStyle(.plain)
+                    }
+                    .listRowSeparator(.hidden).listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 2, leading: 20, bottom: 6, trailing: 20))
+                }
+                Section {
                     NavigationLink { PlaylistsView() } label: { libraryRow("Playlists", "music.note.list") }
                     NavigationLink { ArtistsView() } label: { libraryRow("Artists", "music.mic") }
                     NavigationLink { AlbumsView() } label: { libraryRow("Albums", "square.stack.fill") }
@@ -2387,16 +2429,7 @@ struct LibraryView: View {
             }
             .listStyle(.plain)
             .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 150) }
-                .navigationTitle("Library")
-            .navigationBarTitleDisplayMode(.large)
-                .toolbar {
-                    ToolbarItemGroup(placement: .topBarTrailing) {
-                        Button { showImporter = true } label: {
-                            Image(systemName: "folder.badge.plus")
-                        }
-                        Button { showAdd = true } label: { Image(systemName: "plus.circle.fill") }
-                    }
-                }
+                .navigationBarHidden(true)
                 .sheet(isPresented: $showAdd) { AddTrackView().environmentObject(store) }
                 .sheet(isPresented: $showImporter) {
                     DocumentPicker { urls in
@@ -2797,6 +2830,9 @@ struct PlaylistDetail: View {
 struct FavoritesView: View {
     @EnvironmentObject var store: MusicStore
     var body: some View {
+            VStack(alignment: .leading, spacing: 0) {
+                Text("Favorites").font(.system(size: 34, weight: .bold))
+                    .padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 10)
             Group {
                 if store.favoriteTracks.isEmpty {
                     VStack(spacing: 12) {
@@ -2809,8 +2845,9 @@ struct FavoritesView: View {
                     TrackList(tracks: store.favoriteTracks)
                 }
             }
-            .navigationTitle("Favorites")
-            .navigationBarTitleDisplayMode(.large)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .navigationBarHidden(true)
     }
 }
 
@@ -4039,6 +4076,8 @@ struct DownloadView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
+                    Text("Download").font(.system(size: 34, weight: .bold))
+                        .padding(.top, 2)
                     // Paste a link
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Paste a song link")
@@ -4150,8 +4189,7 @@ struct DownloadView: View {
                 .padding(16)
                 .padding(.bottom, 160)
             }
-            .navigationTitle("Download")
-            .navigationBarTitleDisplayMode(.large)
+            .navigationBarHidden(true)
         }
     }
 
