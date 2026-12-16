@@ -1125,7 +1125,7 @@ struct RootView: View {
     @EnvironmentObject var player: Player
     @State private var tab = 0
     @State private var showPlayer = false
-    @State private var showSplash = true
+    @State private var showSplash = false
     @State private var tabCollapsed = false
     @State private var expandWork: DispatchWorkItem? = nil
     @Namespace private var artworkNS
@@ -4643,11 +4643,10 @@ struct FullPlayer: View {
                         .padding(.top, 10).padding(.bottom, 18)
 
                         Artwork(track: t, size: artSize, playing: player.isPlaying)
-                                .matchedGeometryEffect(id: "artwork", in: namespace)
                                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                                .scaleEffect((player.isPlaying ? 1.0 : 0.9) * (appeared ? 1 : 0.75))
-                                .opacity(appeared ? 1 : 0)
-                                .animation(.spring(response: 0.6, dampingFraction: 0.78),
+                                .scaleEffect(player.isPlaying ? 1.0 : 0.92)
+                                .frame(width: artSize, height: artSize)
+                                .animation(.spring(response: 0.55, dampingFraction: 0.82),
                                            value: player.isPlaying)
                                 .onTapGesture(count: 2) { store.toggleFavorite(t) }
 
@@ -4757,13 +4756,10 @@ struct FullPlayer: View {
                                 showLyrics = true
                             }
                             Spacer()
-                            HStack(spacing: 5) {
-                                RoutePicker().frame(width: 22, height: 20)
-                                Text("AirPlay").font(.system(size: 12, weight: .semibold)).lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                                    .foregroundStyle(.white.opacity(0.90))
-                            }
-                            .padding(.horizontal, 12).padding(.vertical, 8)
-                            .liquidGlass(radius: 999)
+                            RoutePicker().frame(width: 22, height: 20)
+                                .frame(width: 46, height: 46)
+                                .liquidGlass(radius: 999)
+                                .accessibilityLabel("AirPlay")
                             Spacer()
                             bottomButton(icon: "list.bullet", label: "Queue") {
                                 showQueue = true
@@ -4813,19 +4809,15 @@ struct FullPlayer: View {
 
     func bottomButton(icon: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: icon)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.white)
-                Text(label).font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.90))
-                    .lineLimit(1).fixedSize(horizontal: true, vertical: false)
-            }
-            .padding(.horizontal, 12).padding(.vertical, 9)
-            .liquidGlass(radius: 999)
-            .contentShape(Capsule())
+            Image(systemName: icon)
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 46, height: 46)
+                .liquidGlass(radius: 999)
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 
     // MARK: Song settings (edit, playlists, download, share, delete)
