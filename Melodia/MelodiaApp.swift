@@ -110,9 +110,12 @@ final class MusicStore: ObservableObject {
     }
 
     func toggleFavorite(_ t: Track) {
+        // Hearting a song found in Search/Home must save it first,
+        // otherwise Favorites (library-based) would stay empty.
+        let saved = tracks.contains(where: { $0.id == t.id }) ? t : addCatalogTrack(t)
         withAnimation(.spring(response: 0.35, dampingFraction: 0.6)) {
-            if favorites.contains(t.id) { favorites.remove(t.id) }
-            else { favorites.insert(t.id) }
+            if favorites.contains(saved.id) { favorites.remove(saved.id) }
+            else { favorites.insert(saved.id) }
         }
     }
 
@@ -574,6 +577,8 @@ final class Player: ObservableObject {
     @Published var repeatMode: RepeatMode = .off
     @Published var queue: [Track] = []
     @Published var notice: String? = nil
+    @Published var isResolving = false
+    private var resolveTask: Task<Void, Never>?
 
     private var avPlayer: AVPlayer?
     private var timer: Timer?
@@ -687,6 +692,26 @@ final class Player: ObservableObject {
     private var remoteArtworkCache: [String: UIImage] = [:]
 
     func play(_ track: Track, queue: [Track]) {
+        // Catalog entries carry only a 30-second preview URL. Never
+        // play that: resolve the full song first, or say so clearly.
+        if track.isPreview && track.localFileName == nil && track.youtubeID == nil {
+            notice = nil
+            resolveTask?.cancel()
+            isResolving = true
+            resolveTask = Task { @MainActor in
+                let hints = [(title: track.title, artist: track.artist, artwork: track.artworkURLString)]
+                let results = try? await YouTubeSearch.smart(
+                    term: "\(track.artist) \(track.title)", hints: hints)
+                if Task.isCancelled { return }
+                self.isResolving = false
+                if let first = results?.first {
+                    self.play(first, queue: results ?? [first])
+                } else {
+                    self.notice = "Could not load the full song right now. Check your connection and tap it again."
+                }
+            }
+            return
+        }
         if UserDefaults.standard.bool(forKey: "melodia.offlineOnly"), track.localFileName == nil {
             notice = "Offline Only is on in Settings. Download this song first, or turn Offline Only off."
             return
@@ -753,7 +778,7 @@ final class Player: ObservableObject {
             if !isPlaying { withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) { isPlaying = true } }
         case 2: // paused
             if !wantPlaying && isPlaying { withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) { isPlaying = false } }
-        case 0: // ended
+        case 0 where stateChanged: // ended, once only
             next(auto: true)
             return
         default:
@@ -781,6 +806,15 @@ final class Player: ObservableObject {
 
     func refreshNowPlaying() { updateNowPlaying() }
 
+    func stop() {
+        wantPlaying = false
+        resolveTask?.cancel(); isResolving = false
+        avPlayer?.pause(); avPlayer = nil
+        youtubeJS("if(window.melodiaPlayer){window.melodiaPlayer.pauseVideo();}")
+        current = nil; isPlaying = false; progress = 0; duration = 0
+        updateNowPlaying()
+    }
+
     func next(auto: Bool = false) {
         guard let cur = current, !queue.isEmpty else { return }
         if auto && repeatMode == .one { start(cur); return }
@@ -802,7 +836,7 @@ final class Player: ObservableObject {
                 idx = 0
             }
         }
-        start(queue[idx])
+        play(queue[idx], queue: queue)
     }
 
     func previous() {
@@ -810,7 +844,7 @@ final class Player: ObservableObject {
         if progress > 4 { seek(to: 0); return }
         var idx = (queue.firstIndex(of: cur) ?? 0) - 1
         if idx < 0 { idx = queue.count - 1 }
-        start(queue[idx])
+        play(queue[idx], queue: queue)
     }
 
     func seek(to seconds: Double) {
@@ -1137,38 +1171,49 @@ struct RootView: View {
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
-            Group {
-                switch tab {
-                case 0:
-                    HomeView(onScroll: { scrolling in
-                        if scrolling {
+            // All tabs stay alive: switching never destroys a screen,
+            // its navigation, scroll position or loaded shelves.
+            ZStack {
+                HomeView().opacity(tab == 0 ? 1 : 0)
+                    .allowsHitTesting(tab == 0).accessibilityHidden(tab != 0)
+                LibraryView().opacity(tab == 1 ? 1 : 0)
+                    .allowsHitTesting(tab == 1).accessibilityHidden(tab != 1)
+                NavigationStack { FavoritesView() }.opacity(tab == 2 ? 1 : 0)
+                    .allowsHitTesting(tab == 2).accessibilityHidden(tab != 2)
+                DownloadView().opacity(tab == 4 ? 1 : 0)
+                    .allowsHitTesting(tab == 4).accessibilityHidden(tab != 4)
+                SearchView().opacity(tab == 3 ? 1 : 0)
+                    .allowsHitTesting(tab == 3).accessibilityHidden(tab != 3)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 24)
+                    .onChanged { v in
+                        // Scrolling down the page (finger up) collapses
+                        // like the video; scrolling back up expands.
+                        guard abs(v.translation.height) > abs(v.translation.width) else { return }
+                        if v.translation.height < -40, !tabCollapsed {
                             expandWork?.cancel()
-                            if !tabCollapsed {
-                                withAnimation(.spring(response: 0.45, dampingFraction: 0.82)) {
-                                    tabCollapsed = true
-                                }
+                            withAnimation(.spring(response: 0.45, dampingFraction: 0.82)) {
+                                tabCollapsed = true
                             }
-                            let work = DispatchWorkItem {
-                                withAnimation(.spring(response: 0.5, dampingFraction: 0.85)) {
-                                    tabCollapsed = false
-                                }
-                            }
-                            expandWork = work
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.4, execute: work)
-                        } else if tabCollapsed {
+                        } else if v.translation.height > 40, tabCollapsed {
                             expandWork?.cancel()
                             withAnimation(.spring(response: 0.5, dampingFraction: 0.85)) {
                                 tabCollapsed = false
                             }
                         }
-                    })
-                case 1: LibraryView()
-                case 2: NavigationStack { FavoritesView() }
-                case 4: DownloadView()
-                default: SearchView()
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                    .onEnded { _ in
+                        let work = DispatchWorkItem {
+                            withAnimation(.spring(response: 0.5, dampingFraction: 0.85)) {
+                                tabCollapsed = false
+                            }
+                        }
+                        expandWork = work
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6, execute: work)
+                    }
+            )
 
             // Apple Music behaviour, frame by frame from the video:
             // expanded = mini-player pill above the full tab bar;
@@ -1176,6 +1221,15 @@ struct RootView: View {
             // circle, mini-player capsule in the middle, Search in a
             // glass circle; middle tabs vanish. Tapping the collapsed
             // row (or stopping / scrolling back up) expands it again.
+            if player.isResolving {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("Loading song…").font(.subheadline.weight(.semibold))
+                }
+                .padding(.horizontal, 16).padding(.vertical, 10)
+                .liquidGlass(radius: 999)
+                .padding(.bottom, 150)
+            }
             Group {
                 if tabCollapsed {
                     HStack(spacing: 10) {
@@ -1189,10 +1243,9 @@ struct RootView: View {
                         }
                         .buttonStyle(.plain)
                         if player.current != nil && !showPlayer {
-                            MiniPlayer(namespace: artworkNS)
-                                .onTapGesture {
-                                    withAnimation(.spring(response: 0.55, dampingFraction: 0.82)) { showPlayer = true }
-                                }
+                            MiniPlayer(namespace: artworkNS, onOpen: {
+                                withAnimation(.spring(response: 0.55, dampingFraction: 0.82)) { showPlayer = true }
+                            })
                         } else {
                             Spacer()
                         }
@@ -1214,16 +1267,15 @@ struct RootView: View {
                         .buttonStyle(.plain)
                     }
                     .padding(.horizontal, 14)
-                    .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .bottom)))
+                    .transition(.identity)
                 } else {
                     VStack(spacing: 10) {
                         if player.current != nil && !showPlayer {
-                            MiniPlayer(namespace: artworkNS)
+                            MiniPlayer(namespace: artworkNS, onOpen: {
+                                withAnimation(.spring(response: 0.55, dampingFraction: 0.82)) { showPlayer = true }
+                            })
                                 .padding(.horizontal, 14)
-                                .transition(.move(edge: .bottom).combined(with: .opacity))
-                                .onTapGesture {
-                                    withAnimation(.spring(response: 0.55, dampingFraction: 0.82)) { showPlayer = true }
-                                }
+                                .transition(.identity)
                         }
                         HStack(spacing: 0) {
                             ForEach(tabItems) { item in
@@ -1231,8 +1283,9 @@ struct RootView: View {
                                 let name = item.name
                                 let icon = item.icon
                                 Button {
+                                    expandWork?.cancel()
                                     withAnimation(.spring(response: 0.45, dampingFraction: 0.82)) {
-                                        tab = tag
+                                        tab = tag; tabCollapsed = false
                                     }
                                 } label: {
                                     VStack(spacing: 2) {
@@ -1254,7 +1307,7 @@ struct RootView: View {
                         .liquidGlass(radius: 999)
                         .padding(.horizontal, 14)
                     }
-                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)))
+                    .transition(.identity)
                 }
             }
             .padding(.bottom, 8)
@@ -1282,11 +1335,6 @@ struct RootView: View {
             set: { if !$0 { player.notice = nil } })) {
             Button("OK", role: .cancel) { player.notice = nil }
         } message: { Text(player.notice ?? "") }
-        .onChange(of: player.current?.id) { _, _ in
-            if player.current?.youtubeID != nil {
-                withAnimation(.spring(response: 0.55, dampingFraction: 0.82)) { showPlayer = true }
-            }
-        }
     }
 }
 
@@ -1312,7 +1360,7 @@ struct TrackRow: View {
             store.downloadTrack(track)
         } else {
             _ = store.addCatalogTrack(track)
-            player.notice = "Saved to your Library. This source does not allow file downloading, so the song plays inside Melodia; direct MP3/M4A and Free Full songs download for offline."
+            player.notice = "Saved to your Library. This source does not allow file downloading, so the song plays inside Melodia; direct MP3/M4A links and downloadable songs save offline."
         }
     }
 
@@ -1320,6 +1368,12 @@ struct TrackRow: View {
         // Compact Spotify-style row: small rounded artwork, neat type,
         // small elegant actions, no oversized blocks.
         HStack(spacing: 11) {
+          Button {
+            withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
+                if isCurrent { player.toggle() } else { player.play(track, queue: queue) }
+            }
+          } label: {
+            HStack(spacing: 11) {
             Artwork(track: track, size: 44, playing: isCurrent && player.isPlaying)
                 .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
             VStack(alignment: .leading, spacing: 1) {
@@ -1333,15 +1387,15 @@ struct TrackRow: View {
                     .font(.system(size: 13))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                if track.isPreview {
-                    Text("PREVIEW 30s").font(.system(size: 10, weight: .bold)).foregroundStyle(.pink)
-                } else if track.youtubeID != nil {
-                    Text("Full Song").font(.system(size: 10, weight: .bold)).foregroundStyle(.red)
-                } else if track.isLocal && !track.urlString.isEmpty {
+                if track.isLocal && !track.urlString.isEmpty {
                     Text("Downloaded").font(.system(size: 10, weight: .bold)).foregroundStyle(.green)
                 }
             }
             Spacer(minLength: 6)
+            }
+            .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
             if let p = store.downloadProgress[track.id] {
                 ProgressView(value: p).frame(width: 34)
             } else if track.localFileName == nil && !track.isPreview && track.youtubeID == nil && !track.urlString.isEmpty {
@@ -1412,14 +1466,12 @@ struct TrackRow: View {
             }
             .buttonStyle(.plain)
         }
-        .padding(.vertical, 3)
+        .padding(.horizontal, 12).padding(.vertical, 7)
+        .liquidGlass(radius: 20)
+        .listRowSeparator(.hidden)
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
         .sheet(isPresented: $showEdit) { EditTrackView(track: track) }
-        .contentShape(Rectangle())
-        .onTapGesture {
-            withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
-                if isCurrent { player.toggle() } else { player.play(track, queue: queue) }
-            }
-        }
         .contextMenu {
             Button { player.play(track, queue: queue) } label: { Label("Play", systemImage: "play.fill") }
             if !store.tracks.contains(where: { $0.id == track.id }) {
@@ -1443,7 +1495,7 @@ struct TrackRow: View {
                 Button { store.removeDownload(track) } label: { Label("Remove Download", systemImage: "trash.slash") }
             }
             if !track.isExample {
-                Button(role: .destructive) { store.deleteTrack(track) } label: {
+                Button(role: .destructive) { if player.current?.id == track.id { player.stop() }; store.deleteTrack(track) } label: {
                     Label("Delete", systemImage: "trash")
                 }
             }
@@ -1459,6 +1511,7 @@ struct TrackList: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 150) }
     }
 }
 
@@ -1670,14 +1723,14 @@ struct BigCard: View {
             VStack(alignment: .leading, spacing: 8) {
                 Artwork(track: track, size: 152,
                         playing: player.current?.id == track.id && player.isPlaying)
-                    .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-                Text(track.title).font(.headline).lineLimit(1)
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                Text(track.title).font(.headline).lineLimit(2)
                     .foregroundStyle(.primary)
                 Text(track.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
             }
             .frame(width: 152, alignment: .leading)
             .padding(10)
-            .liquidGlass(radius: 34)
+            .liquidGlass(radius: 20)
             .contentShape(RoundedRectangle(cornerRadius: 34, style: .continuous))
         }
         .buttonStyle(.plain)
@@ -1848,8 +1901,8 @@ struct HomeView: View {
                     }
                     .padding(.horizontal, 10).padding(.vertical, 8)
                     .frame(minHeight: 62)
-                    .liquidGlass(radius: 999)
-                    .contentShape(Capsule())
+                    .liquidGlass(radius: 20)
+                    .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                 }
                 .buttonStyle(.plain)
             }
@@ -1914,13 +1967,13 @@ struct HomeView: View {
                         .shadow(color: .black.opacity(0.5), radius: 6)
                 }
                 .frame(width: 142, height: 142)
-                .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-                Text(name).font(.headline).foregroundStyle(.primary).lineLimit(1)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                Text(name).font(.headline).foregroundStyle(.primary).lineLimit(2)
                 Text(subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
             }
             .frame(width: 142, alignment: .leading)
             .padding(10)
-            .liquidGlass(radius: 34)
+            .liquidGlass(radius: 20)
             .contentShape(RoundedRectangle(cornerRadius: 34, style: .continuous))
         }
         .buttonStyle(.plain)
@@ -1957,16 +2010,16 @@ struct HomeView: View {
                                                        startPoint: .topLeading, endPoint: .bottomTrailing)
                                     }
                                     .frame(width: 142, height: 142)
-                                    .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+                                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                                     .shadow(color: .black.opacity(0.30), radius: 14, y: 8)
                                     Text(song.collectionName ?? song.trackName)
-                                        .font(.headline).foregroundStyle(.primary).lineLimit(1)
+                                        .font(.headline).foregroundStyle(.primary).lineLimit(2)
                                     Text(song.artistName)
                                         .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                                 }
                                 .frame(width: 142, alignment: .leading)
                                 .padding(10)
-                                .liquidGlass(radius: 34)
+                                .liquidGlass(radius: 20)
                                 .contentShape(RoundedRectangle(cornerRadius: 34, style: .continuous))
                             }
                             .buttonStyle(.plain)
@@ -2133,12 +2186,19 @@ struct HomeView: View {
         }
         if albums.isEmpty { albums = await catalogSearch(tasteArtists.prefix(3).joined(separator: " ")) }
         if artistCovers.isEmpty {
-            for artist in tasteArtists.prefix(10) {
-                if let song = await catalogSearch(artist).first,
-                   let art = song.artworkLarge {
-                    artistCovers[artist] = art
+            let artists = Array(tasteArtists.prefix(10))
+            let covers = await withTaskGroup(of: (String, String?).self) { group in
+                for artist in artists {
+                    group.addTask {
+                        let art = await CatalogAPI.search(artist, limit: 3).first?.artworkLarge
+                        return (artist, art)
+                    }
                 }
+                var out: [(String, String?)] = []
+                for await pair in group { out.append(pair) }
+                return out
             }
+            for (artist, art) in covers { if let art { artistCovers[artist] = art } }
         }
     }
 
@@ -2154,8 +2214,9 @@ struct HomeView: View {
                let first = results.first {
                 await MainActor.run { player.play(first, queue: results) }
             } else {
-                let preview = song.asTrack()
-                await MainActor.run { player.play(preview, queue: [preview]) }
+                await MainActor.run {
+                    player.notice = "Could not load the full song right now. Check your connection and tap it again."
+                }
             }
         }
     }
@@ -2166,8 +2227,9 @@ struct HomeView: View {
             if let first = results.first {
                 await MainActor.run { player.play(first, queue: results) }
             } else if let song = await catalogSearch(artist).first {
-                let preview = song.asTrack()
-                await MainActor.run { player.play(preview, queue: [preview]) }
+                await MainActor.run {
+                    player.notice = "Could not load the full song right now. Check your connection and tap it again."
+                }
             }
         }
     }
@@ -2329,6 +2391,7 @@ struct LibraryView: View {
                 }
             }
             .listStyle(.plain)
+            .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 150) }
                 .navigationTitle("Library")
             .navigationBarTitleDisplayMode(.large)
                 .toolbar {
@@ -2361,7 +2424,13 @@ struct LibraryView: View {
         HStack(spacing: 14) {
             Image(systemName: icon).foregroundStyle(Color(red: 0.98, green: 0.18, blue: 0.28)).frame(width: 28)
             Text(title).font(.body)
-        }.padding(.vertical, 4)
+            Spacer()
+        }
+        .padding(.horizontal, 14).padding(.vertical, 12)
+        .liquidGlass(radius: 20)
+        .listRowSeparator(.hidden)
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
     }
 
     func handleImport(_ result: Result<[URL], Error>, done: @escaping (String) -> Void) {
@@ -2402,6 +2471,9 @@ struct DocumentPicker: UIViewControllerRepresentable {
         init(onPick: @escaping ([URL]) -> Void) { self.onPick = onPick }
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
             onPick(urls)
+        }
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            onPick([])
         }
     }
 }
@@ -3057,7 +3129,6 @@ struct SearchView: View {
     @EnvironmentObject var store: MusicStore
     @EnvironmentObject var player: Player
     @State private var query = ""
-    @State private var scope = 0
     @State private var catalog: [CatalogSong] = []
     @State private var searching = false
     @State private var searchError: String? = nil
@@ -3065,8 +3136,6 @@ struct SearchView: View {
     @State private var youtube: [Track] = []
     @State private var youtubeError: String? = nil
     @State private var youtubeSearching = false
-    @State private var audius: [Track] = []
-    @State private var audiusError: String? = nil
     @State private var recentSearches: [String] = UserDefaults.standard.stringArray(forKey: "melodia.recentSearches") ?? []
 
     var libraryResults: [Track] {
@@ -3088,18 +3157,31 @@ struct SearchView: View {
             }
             .navigationTitle("Search")
             .navigationBarTitleDisplayMode(.large)
-            .searchable(text: $query, prompt: "Artists, Songs, Lyrics, and More")
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Artists, Songs, Lyrics, and More")
             .onSubmit(of: .search) { rememberSearch(query) }
             .task(id: query) {
                 await searchCatalog()
                 if Task.isCancelled { return }
-                async let yt: Void = searchYouTube()
-                async let au: Void = searchAudius()
-                _ = await (yt, au)
+                await searchYouTube()
             }
             .animation(.spring(response: 0.45, dampingFraction: 0.85), value: catalog.count)
             .animation(.spring(response: 0.45, dampingFraction: 0.85), value: youtube.count)
         }
+    }
+
+    static func songKey(_ title: String, _ artist: String) -> String {
+        func norm(_ x: String) -> String {
+            var t = x.lowercased()
+            for junk in ["official audio","official video","official music video","lyrics","audio","video","clip officiel","(official)","feat.","ft."] {
+                t = t.replacingOccurrences(of: junk, with: " ")
+            }
+            return t.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) || $0 == " " }
+                .map(String.init).joined().split(separator: " ").joined(separator: " ")
+        }
+        // YouTube titles often embed the artist; key on title words only
+        // when artist already appears inside the title.
+        let nt = norm(title), na = norm(artist)
+        return nt.contains(na) || na.isEmpty ? nt : nt + "|" + na
     }
 
     func rememberSearch(_ term: String) {
@@ -3150,6 +3232,7 @@ struct SearchView: View {
             }
         }
         .listStyle(.plain)
+        .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 150) }
         .transition(.opacity)
     }
 
@@ -3179,8 +3262,9 @@ struct SearchView: View {
                     }
                 }
             }
-            // Artists (circular)
-            let artists = Array(Set(catalog.map { $0.artistName })).prefix(4)
+            // Artists (circular), order-preserving, no duplicates
+            var seenArtists = Set<String>()
+            let artists = catalog.map { $0.artistName }.filter { seenArtists.insert($0.lowercased()).inserted }.prefix(4)
             if !artists.isEmpty {
                 Section {
                     ForEach(Array(artists), id: \.self) { artist in
@@ -3206,8 +3290,12 @@ struct SearchView: View {
                     }
                 }
             }
-            // Albums / singles
-            let albums = catalog.filter { $0.collectionName != nil }.prefix(5)
+            // Albums / singles, one row per album
+            var seenAlbums = Set<String>()
+            let albums = catalog.filter { song in
+                guard let name = song.collectionName else { return false }
+                return seenAlbums.insert((song.artistName + "|" + name).lowercased()).inserted
+            }.prefix(5)
             if !albums.isEmpty {
                 Section {
                     ForEach(Array(albums)) { song in
@@ -3235,23 +3323,27 @@ struct SearchView: View {
                 }
             }
             // Songs (full results first, catalog playable always)
-            if !youtube.isEmpty || !catalog.isEmpty {
+            // One Songs list, never duplicated: full-song results first,
+            // catalog rows only for songs not already shown above.
+            let ytKeys = Set(youtube.map { Self.songKey($0.title, $0.artist) })
+            var seenCat = Set<String>()
+            let catalogOnly = catalog.filter { song in
+                let k = Self.songKey(song.trackName, song.artistName)
+                return !ytKeys.contains(k) && seenCat.insert(k).inserted
+            }
+            if !youtube.isEmpty || !catalogOnly.isEmpty {
                 Section {
                     ForEach(youtube) { t in TrackRow(track: t, queue: youtube) }
-                    ForEach(catalog.prefix(15)) { song in catalogSongRow(song) }
+                    ForEach(catalogOnly.prefix(15)) { song in catalogSongRow(song) }
                 } header: { Text("Songs") }
             } else if youtubeSearching || searching {
                 HStack { Spacer(); ProgressView("Searching…"); Spacer() }
             } else {
                 ContentUnavailableView.search(text: query)
             }
-            if !audius.isEmpty {
-                Section {
-                    ForEach(audius.prefix(8)) { t in TrackRow(track: t, queue: audius) }
-                } header: { Text("Free Full Songs") }
-            }
         }
         .listStyle(.plain)
+        .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 150) }
         .transition(.opacity)
     }
 
@@ -3284,7 +3376,7 @@ struct SearchView: View {
                 Button { playSuggestion(song) } label: { Label("Play", systemImage: "play.fill") }
                 Button {
                     _ = store.addCatalogTrack(song.asTrack())
-                    player.notice = "Saved to Songs. Catalog songs play inside Melodia; direct MP3/M4A and Free Full songs download for offline."
+                    player.notice = "Saved to Songs. Catalog songs play inside Melodia; direct MP3/M4A links and downloadable songs save offline."
                 } label: { Label("Download", systemImage: "arrow.down.circle.fill") }
             } label: {
                 Image(systemName: "ellipsis")
@@ -3295,51 +3387,11 @@ struct SearchView: View {
             }
             .buttonStyle(.plain)
         }
-    }
-
-    /// Spotify-style live suggestions as the user types: real songs with
-    /// covers and artists. Tapping one plays the full song inside Melodia.
-    @ViewBuilder var suggestionsView: some View {
-        if !catalog.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Suggestions")
-                    .font(.caption.weight(.bold)).foregroundStyle(.secondary)
-                    .padding(.horizontal, 20)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 10) {
-                        ForEach(catalog.prefix(10)) { song in
-                            Button { playSuggestion(song) } label: {
-                                HStack(spacing: 9) {
-                                    AsyncImage(url: song.artworkUrl100.flatMap(URL.init)) { img in
-                                        img.resizable().scaledToFill()
-                                    } placeholder: {
-                                        LinearGradient(colors: [.pink, .purple],
-                                                       startPoint: .topLeading, endPoint: .bottomTrailing)
-                                    }
-                                    .frame(width: 38, height: 38)
-                                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        Text(song.trackName)
-                                            .font(.system(size: 13, weight: .semibold))
-                                            .foregroundStyle(.primary).lineLimit(1)
-                                        Text(song.artistName)
-                                            .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
-                                    }
-                                    Image(systemName: "play.circle.fill")
-                                        .foregroundStyle(.pink)
-                                }
-                                .padding(.horizontal, 10).padding(.vertical, 7)
-                                .liquidGlass(radius: 999)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.horizontal, 20)
-                }
-            }
-            .padding(.bottom, 8)
-            .transition(.opacity.combined(with: .move(edge: .top)))
-        }
+        .padding(.horizontal, 12).padding(.vertical, 7)
+        .liquidGlass(radius: 20)
+        .listRowSeparator(.hidden)
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
     }
 
     /// Play the full song for a suggestion, inside Melodia itself.
@@ -3351,159 +3403,10 @@ struct SearchView: View {
                let first = results.first {
                 await MainActor.run { player.play(first, queue: results) }
             } else {
-                // Full-song source unreachable right now: play the
-                // catalog preview immediately instead of doing nothing.
-                let preview = song.asTrack()
-                await MainActor.run { player.play(preview, queue: [preview]) }
-            }
-        }
-    }
-
-    /// Songs tab: full-song results when available; otherwise the rich
-    /// catalog itself (real covers/albums, playable) — never a dead
-    /// failure screen while songs are known.
-    @ViewBuilder var songsList: some View {
-        if query.trimmingCharacters(in: .whitespaces).isEmpty {
-            ContentUnavailableView("Search any song", systemImage: "magnifyingglass",
-                description: Text("Type a song or artist name."))
-        } else if youtube.isEmpty && catalog.isEmpty && (youtubeSearching || searching) {
-            ProgressView("Searching…").frame(maxHeight: .infinity)
-        } else if youtube.isEmpty && catalog.isEmpty {
-            ContentUnavailableView.search(text: query)
-        } else {
-            List {
-                if !youtube.isEmpty {
-                    Section {
-                        ForEach(youtube) { t in
-                            TrackRow(track: t, queue: youtube)
-                                .contextMenu {
-                                    Button { addFull(t) } label: { Label("Add to Library", systemImage: "plus") }
-                                }
-                        }
-                    } header: { Text("Songs") }
-                }
-                if !catalog.isEmpty {
-                    Section {
-                        ForEach(catalog) { song in
-                            HStack(spacing: 11) {
-                            Button { playSuggestion(song) } label: {
-                                HStack(spacing: 11) {
-                                    AsyncImage(url: song.artworkLarge.flatMap(URL.init)) { img in
-                                        img.resizable().scaledToFill()
-                                    } placeholder: {
-                                        LinearGradient(colors: [.pink, .purple],
-                                                       startPoint: .topLeading, endPoint: .bottomTrailing)
-                                    }
-                                    .frame(width: 44, height: 44)
-                                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        Text(song.trackName).font(.system(size: 15, weight: .medium))
-                                            .foregroundStyle(.primary).lineLimit(1)
-                                        Text(song.collectionName.map { "\(song.artistName) • \($0)" } ?? song.artistName)
-                                            .font(.system(size: 13)).foregroundStyle(.secondary).lineLimit(1)
-                                    }
-                                    Spacer()
-                                    Image(systemName: "play.circle.fill").foregroundStyle(.pink)
-                                }
-                            }
-                            .buttonStyle(.plain)
-                                    Menu {
-                                        Button { playSuggestion(song) } label: {
-                                            Label("Play", systemImage: "play.fill")
-                                        }
-                                        Button {
-                                            _ = store.addCatalogTrack(song.asTrack())
-                                            player.notice = "Saved to Songs. Catalog songs play inside Melodia; direct MP3/M4A and Free Full songs download for offline."
-                                        } label: {
-                                            Label("Download", systemImage: "arrow.down.circle.fill")
-                                        }
-                                        Button { store.toggleFavorite(song.asTrack()) } label: {
-                                            Label("Favorites", systemImage: "heart")
-                                        }
-                                    } label: {
-                                        Image(systemName: "ellipsis")
-                                            .font(.system(size: 17, weight: .semibold))
-                                            .foregroundStyle(.secondary)
-                                            .frame(width: 30, height: 36)
-                                            .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                            }
-                        }
-                    } header: {
-                        Text(youtube.isEmpty ? "Songs" : "More Songs")
-                    } footer: {
-                        Text("Tap any song and it starts playing right here in Melodia.")
-                    }
+                await MainActor.run {
+                    player.notice = "Could not load the full song right now. Check your connection and tap it again."
                 }
             }
-            .listStyle(.plain)
-        }
-    }
-
-    @ViewBuilder var catalogList: some View {
-        if query.trimmingCharacters(in: .whitespaces).isEmpty {
-            ContentUnavailableView("Search real songs",
-                systemImage: "magnifyingglass",
-                description: Text("Find any song, play its official preview, and add it to your library."))
-        } else if searching && catalog.isEmpty && scope == 2 {
-            ProgressView("Searching…").frame(maxHeight: .infinity)
-        } else if let searchError, catalog.isEmpty {
-            ContentUnavailableView("Search failed", systemImage: "wifi.exclamationmark",
-                description: Text(searchError))
-        } else if catalog.isEmpty {
-            ContentUnavailableView.search(text: query)
-        } else {
-            List {
-                Section {
-                    ForEach(catalog) { song in catalogRow(song) }
-                } header: {
-                    Text("Songs")
-                } footer: {
-                    Text("Catalog results play the official 30-second preview provided by Apple. Add your own files from Library to play full songs.")
-                }
-            }
-            .listStyle(.plain)
-        }
-    }
-
-    @ViewBuilder func fullList(tracks: [Track], emptyTitle: String, error: String? = nil, isSearching: Bool? = nil, footer: String) -> some View {
-        if query.trimmingCharacters(in: .whitespaces).isEmpty {
-            ContentUnavailableView(emptyTitle, systemImage: "magnifyingglass",
-                description: Text("Type a song or artist name."))
-        } else if (isSearching ?? searching) && tracks.isEmpty {
-            ProgressView("Searching…").frame(maxHeight: .infinity)
-        } else if let error, tracks.isEmpty {
-            ContentUnavailableView("Search failed", systemImage: "wifi.exclamationmark",
-                description: Text(error))
-        } else if tracks.isEmpty {
-            ContentUnavailableView.search(text: query)
-        } else {
-            List {
-                Section {
-                    ForEach(tracks) { t in
-                        TrackRow(track: t, queue: tracks)
-                            .contextMenu {
-                                Button { addFull(t) } label: { Label("Add to Library", systemImage: "plus") }
-                                ForEach(store.playlists) { pl in
-                                    Button { addFull(t, playlist: pl) } label: { Label("Add to \(pl.name)", systemImage: "list.bullet") }
-                                }
-                            }
-                            .swipeActions {
-                                Button { addFull(t) } label: { Label("Add", systemImage: "plus") }.tint(.pink)
-                            }
-                    }
-                } footer: { Text(footer) }
-            }
-            .listStyle(.plain)
-        }
-    }
-
-    func addFull(_ t: Track, playlist: Playlist? = nil) {
-        let track = store.addCatalogTrack(t)
-        if let playlist, let i = store.playlists.firstIndex(where: { $0.id == playlist.id }),
-           !store.playlists[i].trackIDs.contains(track.id) {
-            store.playlists[i].trackIDs.insert(track.id, at: 0); store.save()
         }
     }
 
@@ -3523,81 +3426,6 @@ struct SearchView: View {
                 youtubeError = (error as? LocalizedError)?.errorDescription
                     ?? "Could not reach YouTube. Check your connection and try again."
             }
-        }
-    }
-
-    struct AudiusResponse: Decodable {
-        struct Item: Decodable {
-            var id: String; var title: String
-            var artwork: [String: String]?
-            var user: User; var is_downloadable: Bool?
-            struct User: Decodable { var name: String }
-        }
-        var data: [Item]
-    }
-
-    func searchAudius() async {
-        let term = query.trimmingCharacters(in: .whitespaces)
-        guard !term.isEmpty else { audius = []; audiusError = nil; return }
-        var comps = URLComponents(string: "https://discoveryprovider.audius.co/v1/tracks/search")!
-        comps.queryItems = [URLQueryItem(name: "query", value: term),
-                            URLQueryItem(name: "app_name", value: "Melodia"),
-                            URLQueryItem(name: "limit", value: "25")]
-        guard let (data, _) = try? await URLSession.shared.data(from: comps.url!),
-              let resp = try? JSONDecoder().decode(AudiusResponse.self, from: data) else {
-            if !Task.isCancelled { audiusError = "Could not reach Audius. Check your connection and try again." }
-            return
-        }
-        audiusError = nil
-        if !Task.isCancelled {
-            audius = resp.data.map { item in
-                Track(title: item.title, artist: item.user.name,
-                      urlString: "https://discoveryprovider.audius.co/v1/tracks/\(item.id)/stream?app_name=Melodia",
-                      hue: Double(abs(item.title.hashValue) % 100) / 100.0,
-                      artworkURLString: item.artwork?["480x480"] ?? item.artwork?["150x150"],
-                      isDownloadable: item.is_downloadable)
-            }
-        }
-    }
-
-    func catalogRow(_ song: CatalogSong) -> some View {
-        HStack(spacing: 12) {
-            AsyncImage(url: song.artworkUrl100.flatMap(URL.init)) { img in
-                img.resizable().scaledToFill()
-            } placeholder: {
-                LinearGradient(colors: [.pink, .purple], startPoint: .topLeading, endPoint: .bottomTrailing)
-                    .overlay(Image(systemName: "music.note").foregroundStyle(.white))
-            }
-            .frame(width: 52, height: 52)
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(song.trackName).font(.body).lineLimit(1)
-                Text(song.artistName).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-                if let album = song.collectionName {
-                    Text(album).font(.caption).foregroundStyle(.tertiary).lineLimit(1)
-                }
-            }
-            Spacer()
-            Text("PREVIEW").font(.caption2.weight(.bold)).foregroundStyle(.pink)
-            Menu {
-                Button { addToLibrary(song) } label: {
-                    Label(addedIDs.contains(song.trackId) ? "In Library" : "Add to Library",
-                          systemImage: addedIDs.contains(song.trackId) ? "checkmark" : "plus")
-                }
-                ForEach(store.playlists) { pl in
-                    Button { addToLibrary(song, playlist: pl) } label: {
-                        Label("Add to \(pl.name)", systemImage: "list.bullet")
-                    }
-                }
-            } label: {
-                Image(systemName: "ellipsis.circle").font(.title3).foregroundStyle(.pink)
-            }
-        }
-        .contentShape(Rectangle())
-        .onTapGesture {
-            let t = song.asTrack()
-            player.play(t, queue: catalog.map { $0.asTrack() })
         }
     }
 
@@ -3765,7 +3593,7 @@ struct ArtistPage: View {
                 Button { playSong(song) } label: { Label("Play", systemImage: "play.fill") }
                 Button {
                     _ = store.addCatalogTrack(song.asTrack())
-                    player.notice = "Saved to Songs. Catalog songs play inside Melodia; direct MP3/M4A and Free Full songs download for offline."
+                    player.notice = "Saved to Songs. Catalog songs play inside Melodia; direct MP3/M4A links and downloadable songs save offline."
                 } label: { Label("Download", systemImage: "arrow.down.circle.fill") }
             } label: {
                 Image(systemName: "ellipsis").foregroundStyle(.secondary)
@@ -3783,8 +3611,9 @@ struct ArtistPage: View {
                let first = results.first {
                 await MainActor.run { player.play(first, queue: results) }
             } else {
-                let preview = song.asTrack()
-                await MainActor.run { player.play(preview, queue: [preview]) }
+                await MainActor.run {
+                    player.notice = "Could not load the full song right now. Check your connection and tap it again."
+                }
             }
         }
     }
@@ -3876,7 +3705,7 @@ struct AlbumPage: View {
                                     Button { playTrack(track) } label: { Label("Play", systemImage: "play.fill") }
                                     Button {
                                         _ = store.addCatalogTrack(track.asTrack())
-                                        player.notice = "Saved to Songs. Catalog songs play inside Melodia; direct MP3/M4A and Free Full songs download for offline."
+                                        player.notice = "Saved to Songs. Catalog songs play inside Melodia; direct MP3/M4A links and downloadable songs save offline."
                                     } label: { Label("Download", systemImage: "arrow.down.circle.fill") }
                                 } label: {
                                     Image(systemName: "ellipsis").foregroundStyle(.secondary)
@@ -3909,8 +3738,9 @@ struct AlbumPage: View {
                let first = results.first {
                 await MainActor.run { player.play(first, queue: results) }
             } else {
-                let preview = track.asTrack()
-                await MainActor.run { player.play(preview, queue: [preview]) }
+                await MainActor.run {
+                    player.notice = "Could not load the full song right now. Check your connection and tap it again."
+                }
             }
         }
     }
@@ -4089,7 +3919,7 @@ enum LinkAnalyzer {
                         : nil,
                     sourceFormat: "mp3", sourceName: "Audius",
                     note: downloadable ? nil
-                        : "The artist did not enable downloads for this Audius song. You can still play it from Search → Free Full.")
+                        : "The artist did not enable downloads for this Audius song. You can still play it inside Melodia.")
                 await enrich(&a)
                 if art != nil { a.artworkURLString = art }
                 return a
@@ -4284,7 +4114,7 @@ struct DownloadView: View {
                     .padding(16).liquidGlass(radius: 22)
                 }
                 .padding(16)
-                .padding(.bottom, 90)
+                .padding(.bottom, 160)
             }
             .navigationTitle("Download")
             .navigationBarTitleDisplayMode(.large)
@@ -4340,7 +4170,6 @@ struct DownloadView: View {
                 Picker("Format", selection: $format) {
                     Text("Original (\(a.sourceFormat.uppercased()))").tag("Original")
                     if a.sourceFormat != "m4a" { Text("M4A").tag("M4A") }
-                    if a.sourceFormat != "mp3" { Text("MP3").tag("MP3") }
                 }
                 .pickerStyle(.segmented)
                 Picker("Quality", selection: $quality) {
@@ -4392,6 +4221,7 @@ struct DownloadView: View {
                      urlString: a.downloadURLString ?? "",
                      hue: Double(abs(a.title.hashValue) % 100) / 100.0,
                      album: a.album, artworkURLString: a.artworkURLString,
+                     isPreview: a.downloadURLString == nil,
                      genre: a.genre, year: a.year)
     }
 
@@ -4559,6 +4389,7 @@ struct MiniPlayer: View {
     @EnvironmentObject var player: Player
     @EnvironmentObject var store: MusicStore
     var namespace: Namespace.ID
+    var onOpen: () -> Void = {}
 
     /// Red dotted equalizer, as in the reference screenshot.
     var redDots: some View {
@@ -4586,6 +4417,8 @@ struct MiniPlayer: View {
     var body: some View {
         if let t = player.current {
             HStack(spacing: 9) {
+              Button { onOpen() } label: {
+                HStack(spacing: 9) {
                 Artwork(track: t, size: 36, playing: player.isPlaying)
                     .matchedGeometryEffect(id: "artwork", in: namespace)
                     .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
@@ -4599,6 +4432,10 @@ struct MiniPlayer: View {
                         .foregroundStyle(.white.opacity(0.55))
                         .lineLimit(1)
                 }
+                }
+                .contentShape(Rectangle())
+              }
+              .buttonStyle(.plain)
                 Spacer(minLength: 4)
                 redDots
                 Button { player.toggle() } label: {
@@ -4654,41 +4491,71 @@ struct FullPlayer: View {
     @State private var bgTop: Color = .black
     @State private var bgBottom: Color = .black
 
-    /// Average colour of the real cover -> harmonious background.
+    /// Real colours extracted from the current cover: quantise the
+    /// artwork, take its dominant vibrant hues (not a muddy average),
+    /// and wash the player background in exactly those colours.
     func extractCoverColors() async {
         guard let t = player.current else { return }
         var image: UIImage? = nil
-        if let name = t.artworkFileName {
-            image = ArtworkCache.image(named: name)
-        }
+        if let name = t.artworkFileName { image = ArtworkCache.image(named: name) }
         if image == nil, let urlStr = t.artworkURLString, let url = URL(string: urlStr),
            let (data, _) = try? await URLSession.shared.data(from: url) {
             image = UIImage(data: data)
         }
         guard let image, player.current?.id == t.id else {
-            // No cover: fall back to the track's own hue family.
             bgTop = Color(hue: t.hue, saturation: 0.55, brightness: 0.40)
             bgBottom = Color(hue: t.hue, saturation: 0.65, brightness: 0.20)
             return
         }
-        // Downscale to 1x1 to get the average colour, and sample a
-        // second point for a gentle two-tone wash.
-        func averageColor(of img: UIImage) -> (r: Double, g: Double, b: Double)? {
-            let size = CGSize(width: 1, height: 1)
-            let renderer = UIGraphicsImageRenderer(size: size)
-            let tiny = renderer.image { _ in img.draw(in: CGRect(origin: .zero, size: size)) }
-            guard let cg = tiny.cgImage,
-                  let data = cg.dataProvider?.data,
-                  let bytes = CFDataGetBytePtr(data) else { return nil }
-            return (Double(bytes[0]) / 255, Double(bytes[1]) / 255, Double(bytes[2]) / 255)
+        // Sample the cover at 48x48 and bucket pixels by hue.
+        let side = 48
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: side, height: side))
+        let tiny = renderer.image { _ in image.draw(in: CGRect(x: 0, y: 0, width: side, height: side)) }
+        guard let cg = tiny.cgImage, let data = cg.dataProvider?.data,
+              let bytes = CFDataGetBytePtr(data) else { return }
+        let bpp = cg.bitsPerPixel / 8
+        let rowBytes = cg.bytesPerRow
+        struct Bucket { var r = 0.0, g = 0.0, b = 0.0, weight = 0.0 }
+        var buckets: [Int: Bucket] = [:]
+        for y in 0..<side {
+            for x in 0..<side {
+                let i = y * rowBytes + x * bpp
+                let r = Double(bytes[i]) / 255, g = Double(bytes[i + 1]) / 255, b = Double(bytes[i + 2]) / 255
+                let mx = max(r, g, b), mn = min(r, g, b)
+                let sat = mx == 0 ? 0 : (mx - mn) / mx
+                // Weight vibrant, mid-bright pixels highest: those are
+                // the cover's identity colour. Near-black/white/grey
+                // pixels barely count.
+                let weight = pow(sat, 1.6) * (1 - abs(mx - 0.62)) + 0.015
+                var hue = 0.0
+                if mx != mn {
+                    let d = mx - mn
+                    if mx == r { hue = ((g - b) / d).truncatingRemainder(dividingBy: 6) }
+                    else if mx == g { hue = (b - r) / d + 2 }
+                    else { hue = (r - g) / d + 4 }
+                    hue /= 6; if hue < 0 { hue += 1 }
+                }
+                let key = sat < 0.12 ? -1 : Int(hue * 24) % 24
+                var bucket = buckets[key] ?? Bucket()
+                bucket.r += r * weight; bucket.g += g * weight; bucket.b += b * weight
+                bucket.weight += weight
+                buckets[key] = bucket
+            }
         }
-        guard let avg = averageColor(of: image) else { return }
-        func shade(_ f: Double) -> Color {
-            Color(red: min(1, avg.r * f), green: min(1, avg.g * f), blue: min(1, avg.b * f))
+        let ranked = buckets.values.filter { $0.weight > 0 }
+            .sorted { $0.weight > $1.weight }
+        guard let top = ranked.first else { return }
+        func colour(_ bucket: Bucket, _ f: Double) -> Color {
+            Color(red: min(1, bucket.r / bucket.weight * f),
+                  green: min(1, bucket.g / bucket.weight * f),
+                  blue: min(1, bucket.b / bucket.weight * f))
         }
+        // Top: the cover's dominant colour at near-full strength.
+        // Bottom: second colour if present, else a deep shade of it.
+        let second = ranked.dropFirst().first
         withAnimation(.easeInOut(duration: 0.8)) {
-            bgTop = shade(0.85)
-            bgBottom = shade(0.42)
+            bgTop = colour(top, 0.92)
+            bgBottom = second.map { colour($0, 0.45) } ?? colour(top, 0.38)
         }
     }
 
@@ -4721,8 +4588,20 @@ struct FullPlayer: View {
                 if let t = player.current {
                     let artSize = min(geo.size.width - 56, geo.size.height * 0.38, 340)
                     VStack(spacing: 0) {
-                        Capsule().fill(.white.opacity(0.45)).frame(width: 40, height: 5)
-                            .padding(.top, 10).padding(.bottom, 18)
+                        HStack {
+                            Button { dismiss() } label: {
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 16, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 38, height: 38)
+                                    .background(Circle().fill(.white.opacity(0.14)))
+                            }
+                            Spacer()
+                            Capsule().fill(.white.opacity(0.45)).frame(width: 40, height: 5)
+                            Spacer()
+                            Color.clear.frame(width: 38, height: 38)
+                        }
+                        .padding(.top, 10).padding(.bottom, 18)
 
                         Artwork(track: t, size: artSize, playing: player.isPlaying)
                                 .matchedGeometryEffect(id: "artwork", in: namespace)
@@ -4759,9 +4638,12 @@ struct FullPlayer: View {
                         // Progress
                         VStack(spacing: 3) {
                             Slider(value: Binding(
-                                get: { player.progress },
-                                set: { player.seek(to: $0) }),
-                                   in: 0...max(player.duration, 1))
+                                get: { min(player.progress, max(player.duration, 1)) },
+                                set: { player.progress = $0 }),
+                                   in: 0...max(player.duration, 1),
+                                   onEditingChanged: { editing in
+                                       if !editing { player.seek(to: player.progress) }
+                                   })
                                 .tint(.white)
                             HStack {
                                 Text(fmt(player.progress))
@@ -4838,10 +4720,10 @@ struct FullPlayer: View {
                             Spacer()
                             HStack(spacing: 5) {
                                 RoutePicker().frame(width: 22, height: 20)
-                                Text("AirPlay").font(.system(size: 12, weight: .semibold))
+                                Text("AirPlay").font(.system(size: 12, weight: .semibold)).lineLimit(1).fixedSize(horizontal: true, vertical: false)
                                     .foregroundStyle(.white.opacity(0.90))
                             }
-                            .padding(.horizontal, 14).padding(.vertical, 8)
+                            .padding(.horizontal, 12).padding(.vertical, 8)
                             .liquidGlass(radius: 999)
                             Spacer()
                             bottomButton(icon: "list.bullet", label: "Queue") {
@@ -4877,6 +4759,11 @@ struct FullPlayer: View {
         .task(id: (player.current?.id.uuidString ?? "") + (player.current?.artworkFileName ?? "") + (player.current?.artworkURLString ?? "")) {
             await extractCoverColors()
         }
+        .alert("Melodia", isPresented: Binding(
+            get: { player.notice != nil },
+            set: { if !$0 { player.notice = nil } })) {
+            Button("OK", role: .cancel) { player.notice = nil }
+        } message: { Text(player.notice ?? "") }
         .sheet(isPresented: $showLyrics) { lyricsSheet }
         .sheet(isPresented: $showQueue) { queueSheet }
         .sheet(isPresented: $showSongSettings) { songSettingsSheet }
@@ -4887,14 +4774,15 @@ struct FullPlayer: View {
 
     func bottomButton(icon: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 Image(systemName: icon)
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(.white)
                 Text(label).font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.90))
+                    .lineLimit(1).fixedSize(horizontal: true, vertical: false)
             }
-            .padding(.horizontal, 16).padding(.vertical, 9)
+            .padding(.horizontal, 12).padding(.vertical, 9)
             .liquidGlass(radius: 999)
             .contentShape(Capsule())
         }
@@ -4959,7 +4847,7 @@ struct FullPlayer: View {
                                     store.downloadTrack(t)
                                 } else {
                                     _ = store.addCatalogTrack(t)
-                                    player.notice = "Saved to your Library. This source does not allow file downloading, so the song plays inside Melodia; direct MP3/M4A and Free Full songs download for offline."
+                                    player.notice = "Saved to your Library. This source does not allow file downloading, so the song plays inside Melodia; direct MP3/M4A links and downloadable songs save offline."
                                 }
                                 showSongSettings = false
                             } label: { Label("Download", systemImage: "arrow.down.circle.fill") }
