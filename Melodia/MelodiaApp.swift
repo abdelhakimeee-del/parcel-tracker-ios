@@ -17,6 +17,9 @@ struct Track: Identifiable, Codable, Equatable, Hashable {
     var localFileName: String? = nil
     var artworkFileName: String? = nil
     var fileSize: Int64? = nil
+    var album: String? = nil
+    var artworkURLString: String? = nil
+    var isPreview: Bool = false
 
     var isLocal: Bool { localFileName != nil }
 
@@ -197,6 +200,16 @@ final class MusicStore: ObservableObject {
                             urlString: url, lyrics: lyrics, hue: hue), at: 0)
     }
 
+    @discardableResult
+    func addCatalogTrack(_ t: Track) -> Track {
+        if let existing = tracks.first(where: { $0.urlString == t.urlString && !$0.urlString.isEmpty }) {
+            return existing
+        }
+        tracks.insert(t, at: 0)
+        save()
+        return t
+    }
+
     func deleteTrack(_ t: Track) {
         if let name = t.localFileName {
             try? FileManager.default.removeItem(
@@ -344,7 +357,13 @@ struct Artwork: View {
 
     var body: some View {
         ZStack {
-            if let artName = track.artworkFileName, let cover = ArtworkCache.image(named: artName) {
+            if let urlStr = track.artworkURLString, let url = URL(string: urlStr) {
+                AsyncImage(url: url) { img in
+                    img.resizable().scaledToFill().frame(width: size, height: size).clipped()
+                } placeholder: {
+                    LinearGradient(colors: [.pink, .purple], startPoint: .topLeading, endPoint: .bottomTrailing)
+                }
+            } else if let artName = track.artworkFileName, let cover = ArtworkCache.image(named: artName) {
                 Image(uiImage: cover)
                     .resizable()
                     .scaledToFill()
@@ -892,11 +911,39 @@ struct FavoritesView: View {
     }
 }
 
+// MARK: - Real song search (iTunes Search API, official 30s previews)
+
+struct CatalogSong: Identifiable, Decodable {
+    var trackId: Int
+    var trackName: String
+    var artistName: String
+    var collectionName: String?
+    var artworkUrl100: String?
+    var previewUrl: String?
+    var id: Int { trackId }
+    var artworkLarge: String? {
+        artworkUrl100?.replacingOccurrences(of: "100x100bb", with: "600x600bb")
+    }
+    func asTrack() -> Track {
+        Track(title: trackName, artist: artistName, urlString: previewUrl ?? "",
+              hue: Double(abs(trackName.hashValue) % 100) / 100.0,
+              album: collectionName, artworkURLString: artworkLarge, isPreview: true)
+    }
+}
+
+struct CatalogResponse: Decodable { var results: [CatalogSong] }
+
 struct SearchView: View {
     @EnvironmentObject var store: MusicStore
+    @EnvironmentObject var player: Player
     @State private var query = ""
+    @State private var scope = 0
+    @State private var catalog: [CatalogSong] = []
+    @State private var searching = false
+    @State private var searchError: String? = nil
+    @State private var addedIDs: Set<Int> = []
 
-    var results: [Track] {
+    var libraryResults: [Track] {
         if query.isEmpty { return store.tracks }
         return store.tracks.filter {
             $0.title.localizedCaseInsensitiveContains(query) ||
@@ -906,10 +953,127 @@ struct SearchView: View {
 
     var body: some View {
         NavigationStack {
-            TrackList(tracks: results)
-                .navigationTitle("Search")
-                .searchable(text: $query, prompt: "Song or artist")
-                .animation(.spring(response: 0.4, dampingFraction: 0.85), value: results.count)
+            VStack(spacing: 0) {
+                Picker("Scope", selection: $scope) {
+                    Text("Catalog").tag(0)
+                    Text("Your Library").tag(1)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 8)
+
+                if scope == 1 {
+                    TrackList(tracks: libraryResults)
+                } else {
+                    catalogList
+                }
+            }
+            .navigationTitle("Search")
+            .searchable(text: $query, prompt: "Songs, artists, albums")
+            .task(id: query) { await searchCatalog() }
+            .animation(.spring(response: 0.4, dampingFraction: 0.85), value: catalog.count)
+        }
+    }
+
+    @ViewBuilder var catalogList: some View {
+        if query.trimmingCharacters(in: .whitespaces).isEmpty {
+            ContentUnavailableView("Search real songs",
+                systemImage: "magnifyingglass",
+                description: Text("Find any song, play its official preview, and add it to your library."))
+        } else if searching && catalog.isEmpty {
+            ProgressView("Searching…").frame(maxHeight: .infinity)
+        } else if let searchError, catalog.isEmpty {
+            ContentUnavailableView("Search failed", systemImage: "wifi.exclamationmark",
+                description: Text(searchError))
+        } else if catalog.isEmpty {
+            ContentUnavailableView.search(text: query)
+        } else {
+            List {
+                Section {
+                    ForEach(catalog) { song in catalogRow(song) }
+                } header: {
+                    Text("Songs")
+                } footer: {
+                    Text("Catalog results play the official 30-second preview provided by Apple. Add your own files from Library to play full songs.")
+                }
+            }
+            .listStyle(.plain)
+        }
+    }
+
+    func catalogRow(_ song: CatalogSong) -> some View {
+        HStack(spacing: 12) {
+            AsyncImage(url: song.artworkUrl100.flatMap(URL.init)) { img in
+                img.resizable().scaledToFill()
+            } placeholder: {
+                LinearGradient(colors: [.pink, .purple], startPoint: .topLeading, endPoint: .bottomTrailing)
+                    .overlay(Image(systemName: "music.note").foregroundStyle(.white))
+            }
+            .frame(width: 52, height: 52)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(song.trackName).font(.body).lineLimit(1)
+                Text(song.artistName).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                if let album = song.collectionName {
+                    Text(album).font(.caption).foregroundStyle(.tertiary).lineLimit(1)
+                }
+            }
+            Spacer()
+            Text("PREVIEW").font(.caption2.weight(.bold)).foregroundStyle(.pink)
+            Menu {
+                Button { addToLibrary(song) } label: {
+                    Label(addedIDs.contains(song.trackId) ? "In Library" : "Add to Library",
+                          systemImage: addedIDs.contains(song.trackId) ? "checkmark" : "plus")
+                }
+                ForEach(store.playlists) { pl in
+                    Button { addToLibrary(song, playlist: pl) } label: {
+                        Label("Add to \(pl.name)", systemImage: "list.bullet")
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle").font(.title3).foregroundStyle(.pink)
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            let t = song.asTrack()
+            player.play(t, queue: catalog.map { $0.asTrack() })
+        }
+    }
+
+    func addToLibrary(_ song: CatalogSong, playlist: Playlist? = nil) {
+        let track = store.addCatalogTrack(song.asTrack())
+        addedIDs.insert(song.trackId)
+        if let playlist, let i = store.playlists.firstIndex(where: { $0.id == playlist.id }),
+           !store.playlists[i].trackIDs.contains(track.id) {
+            store.playlists[i].trackIDs.append(track.id)
+            store.save()
+        }
+    }
+
+    func searchCatalog() async {
+        let term = query.trimmingCharacters(in: .whitespaces)
+        guard !term.isEmpty else { catalog = []; return }
+        try? await Task.sleep(nanoseconds: 350_000_000)
+        if Task.isCancelled { return }
+        searching = true
+        defer { searching = false }
+        var comps = URLComponents(string: "https://itunes.apple.com/search")!
+        comps.queryItems = [
+            URLQueryItem(name: "term", value: term),
+            URLQueryItem(name: "media", value: "music"),
+            URLQueryItem(name: "entity", value: "song"),
+            URLQueryItem(name: "limit", value: "25"),
+        ]
+        do {
+            let (data, _) = try await URLSession.shared.data(from: comps.url!)
+            if Task.isCancelled { return }
+            catalog = try JSONDecoder().decode(CatalogResponse.self, from: data)
+                .results.filter { $0.previewUrl != nil }
+            searchError = nil
+        } catch {
+            if !Task.isCancelled { searchError = "Check your connection and try again." }
         }
     }
 }
