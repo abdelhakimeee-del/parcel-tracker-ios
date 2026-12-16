@@ -829,8 +829,8 @@ struct HomeView: View {
             }
             .sheet(isPresented: $showSettings) { SettingsView().environmentObject(player) }
             .task {
-                if trending.isEmpty { trending = await YouTubeSearch.fetch("top songs 2026 official audio", limit: 15) }
-                if rapFR.isEmpty { rapFR = await YouTubeSearch.fetch("SDM Werenoi TIF rap français official audio", limit: 15) }
+                if trending.isEmpty { trending = await YouTubeSearch.fetchSafe("top songs 2026 official audio", limit: 15) }
+                if rapFR.isEmpty { rapFR = await YouTubeSearch.fetchSafe("SDM Werenoi TIF rap français official audio", limit: 15) }
             }
             .onAppear {
                 withAnimation(.spring(response: 0.7, dampingFraction: 0.85)) { appeared = true }
@@ -928,9 +928,9 @@ struct RadioView: View {
             .navigationTitle("Radio")
             .task {
                 if stations.isEmpty {
-                    async let a = YouTubeSearch.fetch("rap français mix 2026 official audio", limit: 12)
-                    async let b = YouTubeSearch.fetch("top hits radio mix official audio", limit: 12)
-                    async let c = YouTubeSearch.fetch("chill beats radio official audio", limit: 12)
+                    async let a = YouTubeSearch.fetchSafe("rap français mix 2026 official audio", limit: 12)
+                    async let b = YouTubeSearch.fetchSafe("top hits radio mix official audio", limit: 12)
+                    async let c = YouTubeSearch.fetchSafe("chill beats radio official audio", limit: 12)
                     stations = [("Rap FR Radio", "SDM, Werenoi, TIF and more", await a),
                                 ("Top Hits Radio", "The biggest songs right now", await b),
                                 ("Chill Radio", "Relax and unwind", await c)]
@@ -1369,28 +1369,71 @@ struct FavoritesView: View {
 }
 
 enum YouTubeSearch {
-    static func fetch(_ term: String, limit: Int = 25) async -> [Track] {
+    enum SearchError: LocalizedError {
+        case network(String)
+        case blocked(Int)
+        case noData
+        var errorDescription: String? {
+            switch self {
+            case .network(let m): return "Could not reach YouTube. Check your connection and try again. (\(m))"
+            case .blocked(let code): return "YouTube refused the search (HTTP \(code)). Try again in a moment."
+            case .noData: return "YouTube returned no readable results. Check your connection and try again."
+            }
+        }
+    }
+
+    /// Safe wrapper for Home/Radio shelves: empty on failure, never crashes.
+    static func fetchSafe(_ term: String, limit: Int = 25) async -> [Track] {
+        (try? await fetch(term, limit: limit)) ?? []
+    }
+
+    static func fetch(_ term: String, limit: Int = 25) async throws -> [Track] {
         var comps = URLComponents(string: "https://www.youtube.com/results")!
-        comps.queryItems = [URLQueryItem(name: "search_query", value: term)]
+        comps.queryItems = [URLQueryItem(name: "search_query", value: term),
+                            URLQueryItem(name: "hl", value: "en"),
+                            URLQueryItem(name: "gl", value: "US")]
         var req = URLRequest(url: comps.url!)
-        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
-        req.setValue("en-US", forHTTPHeaderField: "Accept-Language")
-        guard let (data, _) = try? await URLSession.shared.data(for: req),
-              let html = String(data: data, encoding: .utf8) else { return [] }
+        req.timeoutInterval = 20
+        // A mobile User-Agent makes YouTube redirect to m.youtube.com, whose
+        // page contains no videoId JSON at all (verified: "Phobia audio"
+        // returned 0 results with an iPhone UA, 20 with a desktop UA).
+        // The desktop page carries the full search data we parse below.
+        req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36", forHTTPHeaderField: "User-Agent")
+        req.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
+        req.setValue("text/html,application/xhtml+xml", forHTTPHeaderField: "Accept")
+        req.setValue("CONSENT=YES+cb.20240101-00-p0.en+FX+000", forHTTPHeaderField: "Cookie")
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await URLSession.shared.data(for: req)
+        } catch {
+            throw SearchError.network(error.localizedDescription)
+        }
+        if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+            throw SearchError.blocked(http.statusCode)
+        }
+        guard let html = String(data: data, encoding: .utf8),
+              html.contains("\"videoId\"") else { throw SearchError.noData }
         var seen = Set<String>(); var out: [Track] = []
-        let pattern = #""videoId":"([A-Za-z0-9_-]{11})".*?"title":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)"\}\].*?"ownerText":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)""#
-        if let regex = try? NSRegularExpression(pattern: pattern) {
+        func clean(_ raw: String) -> String {
+            let wrapped = "\"" + raw + "\""
+            if let d = wrapped.data(using: .utf8),
+               let v = try? JSONDecoder().decode(String.self, from: d) { return v }
+            return raw
+        }
+        // Primary: videoRenderer with runs title + owner/longByline channel.
+        // Fallback: simpleText title. Either may appear depending on layout.
+        let patterns = [
+            #""videoId":"([A-Za-z0-9_-]{11})".*?"title":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)"\}\].*?"(?:ownerText|longBylineText)":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)""#,
+            #""videoId":"([A-Za-z0-9_-]{11})".*?"title":\{"simpleText":"((?:[^"\\]|\\.)*)"\}.*?"(?:ownerText|longBylineText)":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)""#,
+        ]
+        for pattern in patterns {
+            guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
             let ns = html as NSString
             for m in regex.matches(in: html, range: NSRange(location: 0, length: ns.length)) {
                 let vid = ns.substring(with: m.range(at: 1))
                 if seen.contains(vid) { continue }
                 seen.insert(vid)
-                func clean(_ raw: String) -> String {
-                    let wrapped = "\"" + raw + "\""
-                    if let d = wrapped.data(using: .utf8),
-                       let v = try? JSONDecoder().decode(String.self, from: d) { return v }
-                    return raw
-                }
                 let title = clean(ns.substring(with: m.range(at: 2)))
                 let artist = clean(ns.substring(with: m.range(at: 3)))
                 out.append(Track(title: title, artist: artist,
@@ -1400,7 +1443,9 @@ enum YouTubeSearch {
                                  youtubeID: vid))
                 if out.count >= limit { break }
             }
+            if !out.isEmpty { break }
         }
+        if out.isEmpty { throw SearchError.noData }
         return out
     }
 }
@@ -1437,6 +1482,8 @@ struct SearchView: View {
     @State private var searchError: String? = nil
     @State private var addedIDs: Set<Int> = []
     @State private var youtube: [Track] = []
+    @State private var youtubeError: String? = nil
+    @State private var youtubeSearching = false
     @State private var audius: [Track] = []
 
     var libraryResults: [Track] {
@@ -1463,7 +1510,7 @@ struct SearchView: View {
                 if scope == 3 {
                     TrackList(tracks: libraryResults)
                 } else if scope == 0 {
-                    fullList(tracks: youtube, emptyTitle: "Search YouTube",
+                    fullList(tracks: youtube, emptyTitle: "Search YouTube", error: youtubeError, isSearching: youtubeSearching,
                              footer: "Full songs play inside Melodia with the official YouTube player. YouTube does not allow downloading, so offline is for your files, MP3 links and Free Full songs.")
                 } else if scope == 1 {
                     fullList(tracks: audius, emptyTitle: "Search free full songs",
@@ -1474,7 +1521,7 @@ struct SearchView: View {
             }
             .navigationTitle("Search")
             .searchable(text: $query, prompt: "Songs, artists, albums")
-            .task(id: query) { await searchCatalog(); await searchYouTube(); await searchAudius() }
+            .task(id: query) { await searchYouTube(); await searchCatalog(); await searchAudius() }
             .animation(.spring(response: 0.4, dampingFraction: 0.85), value: catalog.count)
         }
     }
@@ -1505,12 +1552,15 @@ struct SearchView: View {
         }
     }
 
-    @ViewBuilder func fullList(tracks: [Track], emptyTitle: String, footer: String) -> some View {
+    @ViewBuilder func fullList(tracks: [Track], emptyTitle: String, error: String? = nil, isSearching: Bool? = nil, footer: String) -> some View {
         if query.trimmingCharacters(in: .whitespaces).isEmpty {
             ContentUnavailableView(emptyTitle, systemImage: "magnifyingglass",
                 description: Text("Type a song or artist name."))
-        } else if searching && tracks.isEmpty {
+        } else if (isSearching ?? searching) && tracks.isEmpty {
             ProgressView("Searching…").frame(maxHeight: .infinity)
+        } else if let error, tracks.isEmpty {
+            ContentUnavailableView("Search failed", systemImage: "wifi.exclamationmark",
+                description: Text(error))
         } else if tracks.isEmpty {
             ContentUnavailableView.search(text: query)
         } else {
@@ -1544,9 +1594,21 @@ struct SearchView: View {
 
     func searchYouTube() async {
         let term = query.trimmingCharacters(in: .whitespaces)
-        guard !term.isEmpty else { youtube = []; return }
-        let results = await YouTubeSearch.fetch(term + " audio")
-        if !Task.isCancelled { youtube = results }
+        guard !term.isEmpty else { youtube = []; youtubeError = nil; return }
+        try? await Task.sleep(nanoseconds: 350_000_000)
+        if Task.isCancelled { return }
+        youtubeSearching = true
+        defer { youtubeSearching = false }
+        do {
+            let results = try await YouTubeSearch.fetch(term + " audio")
+            if !Task.isCancelled { youtube = results; youtubeError = nil }
+        } catch {
+            if !Task.isCancelled {
+                youtube = []
+                youtubeError = (error as? LocalizedError)?.errorDescription
+                    ?? "Could not reach YouTube. Check your connection and try again."
+            }
+        }
     }
 
     struct AudiusResponse: Decodable {
