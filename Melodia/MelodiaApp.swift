@@ -278,6 +278,20 @@ final class MusicStore: ObservableObject {
             }
             if title == nil { title = fileTitle }
             if artist == nil { artist = fileArtist }
+            // "Title - Artist" vs "Artist - Title": let the catalog decide.
+            if let fa = fileArtist, artist == fa, title == fileTitle {
+                let forward = await MusicStore.catalogMatch(term: "\(fa) \(fileTitle)", title: fileTitle)
+                let swapped = await MusicStore.catalogMatch(term: "\(fileTitle) \(fa)", title: fa)
+                func matches(_ song: CatalogSong?, _ name: String) -> Bool {
+                    guard let song else { return false }
+                    return song.artistName.lowercased()
+                        .contains(name.lowercased().prefix(4))
+                }
+                if !matches(forward, fa), matches(swapped, fileTitle) {
+                    artist = fileTitle
+                    title = fa
+                }
+            }
             // Catalog matching fills whatever is still missing.
             var artworkURL: String? = nil
             if album == nil || genre == nil || year == nil || artworkName == nil || artist == nil {
@@ -370,6 +384,26 @@ final class MusicStore: ObservableObject {
         if let i = tracks.firstIndex(where: { $0.id == t.id }) {
             tracks[i].localFileName = nil; tracks[i].fileSize = nil
         }
+    }
+
+    /// Manual edit of a song's title/artist/album/genre/year/cover.
+    func updateTrack(_ updated: Track) {
+        if let i = tracks.firstIndex(where: { $0.id == updated.id }) {
+            tracks[i] = updated
+            save()
+        }
+    }
+
+    /// Save a user-picked cover image inside the app; returns its filename.
+    func saveCoverImage(_ data: Data, for track: Track) -> String? {
+        guard let img = UIImage(data: data),
+              let jpg = img.jpegData(compressionQuality: 0.85) else { return nil }
+        let name = "cover-\(track.id.uuidString).jpg"
+        do {
+            try jpg.write(to: MusicStore.musicDirectory.appendingPathComponent(name))
+            ArtworkCache.cache.removeObject(forKey: name as NSString)
+            return name
+        } catch { return nil }
     }
 
     func deleteTrack(_ t: Track) {
@@ -731,6 +765,7 @@ struct TrackRow: View {
     let track: Track
     var queue: [Track]
     @State private var heartPop = false
+    @State private var showEdit = false
 
     var isCurrent: Bool { player.current?.id == track.id }
 
@@ -789,6 +824,7 @@ struct TrackRow: View {
             .buttonStyle(.plain)
         }
         .padding(.vertical, 3)
+        .sheet(isPresented: $showEdit) { EditTrackView(track: track) }
         .contentShape(Rectangle())
         .onTapGesture {
             withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
@@ -797,6 +833,7 @@ struct TrackRow: View {
         }
         .contextMenu {
             Button { player.play(track, queue: queue) } label: { Label("Play", systemImage: "play.fill") }
+            Button { showEdit = true } label: { Label("Edit Song", systemImage: "pencil") }
             Button { store.toggleFavorite(track) } label: { Label("Favorites", systemImage: "heart") }
             if track.localFileName == nil && !track.isPreview && track.youtubeID == nil && !track.urlString.isEmpty {
                 Button { store.downloadTrack(track) } label: { Label("Download for Offline", systemImage: "arrow.down.circle") }
@@ -821,6 +858,156 @@ struct TrackList: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+    }
+}
+
+
+struct EditTrackView: View {
+    @EnvironmentObject var store: MusicStore
+    @Environment(\.dismiss) var dismiss
+    let track: Track
+    @State private var title = ""
+    @State private var artist = ""
+    @State private var album = ""
+    @State private var genre = ""
+    @State private var year = ""
+    @State private var artworkFileName: String? = nil
+    @State private var artworkURLString: String? = nil
+    @State private var photoItem: PhotosPickerItem? = nil
+    @State private var coverResults: [CatalogSong] = []
+    @State private var searchingCover = false
+
+    var previewTrack: Track {
+        var t = track
+        t.title = title; t.artist = artist
+        t.artworkFileName = artworkFileName
+        t.artworkURLString = artworkURLString
+        return t
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    HStack(spacing: 16) {
+                        Artwork(track: previewTrack, size: 84)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        VStack(alignment: .leading, spacing: 10) {
+                            PhotosPicker(selection: $photoItem, matching: .images) {
+                                Label("Choose from Photos", systemImage: "photo")
+                            }
+                            Button {
+                                Task { await searchCover() }
+                            } label: {
+                                if searchingCover { ProgressView() }
+                                else { Label("Search Cover", systemImage: "magnifyingglass") }
+                            }
+                        }
+                    }
+                    if !coverResults.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 12) {
+                                ForEach(coverResults) { song in
+                                    Button {
+                                        artworkURLString = song.artworkLarge
+                                        artworkFileName = nil
+                                        if artist.isEmpty || artist == "Unknown Artist" {
+                                            artist = song.artistName
+                                        }
+                                        if album.isEmpty { album = song.collectionName ?? "" }
+                                    } label: {
+                                        VStack(spacing: 4) {
+                                            AsyncImage(url: song.artworkLarge.flatMap(URL.init)) { img in
+                                                img.resizable().scaledToFill()
+                                            } placeholder: { Color.gray.opacity(0.3) }
+                                            .frame(width: 72, height: 72)
+                                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                .stroke(artworkURLString == song.artworkLarge ? Color.pink : .clear,
+                                                        lineWidth: 2.5))
+                                            Text(song.artistName).font(.caption2).lineLimit(1)
+                                                .frame(width: 72)
+                                        }
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+                } header: { Text("Cover") }
+
+                Section("Song") {
+                    TextField("Title", text: $title)
+                    TextField("Artist", text: $artist)
+                    TextField("Album", text: $album)
+                    TextField("Genre", text: $genre)
+                    TextField("Year", text: $year).keyboardType(.numberPad)
+                }
+            }
+            .navigationTitle("Edit Song")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") { save() }
+                        .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+            .onAppear {
+                title = track.title
+                artist = track.artist == "Unknown Artist" ? "" : track.artist
+                album = track.album ?? ""
+                genre = track.genre ?? ""
+                year = track.year ?? ""
+                artworkFileName = track.artworkFileName
+                artworkURLString = track.artworkURLString
+            }
+            .onChange(of: photoItem) { _, item in
+                guard let item else { return }
+                Task {
+                    if let data = try? await item.loadTransferable(type: Data.self),
+                       let name = store.saveCoverImage(data, for: track) {
+                        artworkFileName = name
+                        artworkURLString = nil
+                    }
+                }
+            }
+        }
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+    }
+
+    func searchCover() async {
+        searchingCover = true
+        defer { searchingCover = false }
+        let term = [artist, title].filter { !$0.isEmpty }.joined(separator: " ")
+        var comps = URLComponents(string: "https://itunes.apple.com/search")!
+        comps.queryItems = [URLQueryItem(name: "term", value: term),
+                            URLQueryItem(name: "media", value: "music"),
+                            URLQueryItem(name: "entity", value: "song"),
+                            URLQueryItem(name: "limit", value: "12")]
+        if let url = comps.url,
+           let (data, _) = try? await URLSession.shared.data(from: url),
+           let resp = try? JSONDecoder().decode(CatalogResponse.self, from: data) {
+            coverResults = resp.results.filter { $0.artworkUrl100 != nil }
+        }
+    }
+
+    func save() {
+        var t = track
+        t.title = title.trimmingCharacters(in: .whitespaces)
+        let cleanArtist = artist.trimmingCharacters(in: .whitespaces)
+        t.artist = cleanArtist.isEmpty ? track.artist : cleanArtist
+        t.album = album.isEmpty ? nil : album
+        t.genre = genre.isEmpty ? nil : genre
+        t.year = year.isEmpty ? nil : year
+        t.artworkFileName = artworkFileName
+        t.artworkURLString = artworkURLString
+        store.updateTrack(t)
+        dismiss()
     }
 }
 
