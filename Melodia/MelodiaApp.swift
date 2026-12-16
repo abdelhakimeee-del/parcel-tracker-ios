@@ -3,6 +3,8 @@ import AVFoundation
 import UniformTypeIdentifiers
 import UIKit
 import WebKit
+import MediaPlayer
+import PhotosUI
 
 // MARK: - Models
 
@@ -38,6 +40,10 @@ struct Playlist: Identifiable, Codable, Equatable {
     var id: UUID = UUID()
     var name: String
     var trackIDs: [UUID] = []
+    var coverHue: Double? = nil
+    var coverArtworkURLString: String? = nil
+    var coverFileName: String? = nil
+    var details: String? = nil
 }
 
 // MARK: - Store
@@ -295,6 +301,7 @@ final class Player: ObservableObject {
 
     private var avPlayer: AVPlayer?
     private var timer: Timer?
+    private var tickCount = 0
     weak var store: MusicStore?
     weak var webView: WKWebView?
     var isYouTube: Bool { current?.youtubeID != nil }
@@ -302,12 +309,71 @@ final class Player: ObservableObject {
     init() {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
         try? AVAudioSession.sharedInstance().setActive(true)
+        UIApplication.shared.beginReceivingRemoteControlEvents()
+        let center = MPRemoteCommandCenter.shared()
+        center.playCommand.addTarget { [weak self] _ in
+            guard let self, !self.isPlaying else { return .success }
+            self.toggle(); return .success
+        }
+        center.pauseCommand.addTarget { [weak self] _ in
+            guard let self, self.isPlaying else { return .success }
+            self.toggle(); return .success
+        }
+        center.togglePlayPauseCommand.addTarget { [weak self] _ in self?.toggle(); return .success }
+        center.nextTrackCommand.addTarget { [weak self] _ in self?.next(); return .success }
+        center.previousTrackCommand.addTarget { [weak self] _ in self?.previous(); return .success }
+        center.changePlaybackPositionCommand.addTarget { [weak self] event in
+            guard let e = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+            self?.seek(to: e.positionTime); return .success
+        }
         timer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in
             self?.tick()
         }
     }
 
+    func updateNowPlaying() {
+        guard let t = current else { MPNowPlayingInfoCenter.default().nowPlayingInfo = nil; return }
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: t.title,
+            MPMediaItemPropertyArtist: t.artist,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: progress,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
+        ]
+        if duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
+        if let album = t.album { info[MPMediaItemPropertyAlbumTitle] = album }
+        if let artName = t.artworkFileName, let img = ArtworkCache.image(named: artName) {
+            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        MPNowPlayingInfoCenter.default().playbackState = isPlaying ? .playing : .paused
+        if let urlStr = t.artworkURLString, let url = URL(string: urlStr) {
+            Task {
+                if let (data, _) = try? await URLSession.shared.data(from: url),
+                   let img = UIImage(data: data), self.current?.id == t.id {
+                    await MainActor.run {
+                        var current = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? info
+                        current[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
+                        MPNowPlayingInfoCenter.default().nowPlayingInfo = current
+                    }
+                }
+            }
+        }
+    }
+
+    func setSleepTimer(minutes: Int) {
+        sleepWork?.cancel()
+        guard minutes > 0 else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.isPlaying else { return }
+            self.toggle()
+        }
+        sleepWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Double(minutes * 60), execute: work)
+    }
+    private var sleepWork: DispatchWorkItem?
+
     func play(_ track: Track, queue: [Track]) {
+        if UserDefaults.standard.bool(forKey: "melodia.offlineOnly"), track.localFileName == nil { return }
         self.queue = queue.isEmpty ? [track] : queue
         start(track)
     }
@@ -318,6 +384,7 @@ final class Player: ObservableObject {
             current = track; progress = 0; duration = 0
             withAnimation(.spring(response: 0.45, dampingFraction: 0.8)) { isPlaying = true }
             store?.markPlayed(track)
+            updateNowPlaying()
             return
         }
         guard let url = track.playbackURL else { return }
@@ -329,6 +396,7 @@ final class Player: ObservableObject {
         avPlayer?.play()
         withAnimation(.spring(response: 0.45, dampingFraction: 0.8)) { isPlaying = true }
         store?.markPlayed(track)
+        updateNowPlaying()
     }
 
     func toggle() {
@@ -336,12 +404,16 @@ final class Player: ObservableObject {
             let cmd = isPlaying ? "pauseVideo" : "playVideo"
             webView?.evaluateJavaScript("document.querySelector('iframe').contentWindow.postMessage(JSON.stringify({event:'command',func:'\(cmd)',args:[]}),'*')")
             withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) { isPlaying.toggle() }
+            updateNowPlaying()
             return
         }
         guard avPlayer != nil else { return }
         if isPlaying { avPlayer?.pause() } else { avPlayer?.play() }
         withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) { isPlaying.toggle() }
+        updateNowPlaying()
     }
+
+    func refreshNowPlaying() { updateNowPlaying() }
 
     func next(auto: Bool = false) {
         guard let cur = current, !queue.isEmpty else { return }
@@ -381,6 +453,8 @@ final class Player: ObservableObject {
         let d = item.duration.seconds
         if d.isFinite && d > 0 { duration = d }
         progress = p.currentTime().seconds
+        tickCount += 1
+        if tickCount % 10 == 0 { updateNowPlaying() }
         if duration > 0 && progress >= duration - 0.45 && isPlaying {
             next(auto: true)
         }
@@ -661,7 +735,11 @@ struct BigCard: View {
 
 struct HomeView: View {
     @EnvironmentObject var store: MusicStore
+    @EnvironmentObject var player: Player
     @State private var appeared = false
+    @State private var trending: [Track] = []
+    @State private var rapFR: [Track] = []
+    @State private var showSettings = false
 
     var body: some View {
         NavigationStack {
@@ -698,26 +776,63 @@ struct HomeView: View {
                         }
                     }
 
-                    sectionTitle("Made for You")
-                    Text("SDM • Werenoi • TIF • Central Cee — Add their songs from Files or with an MP3 link in Library")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 16) {
-                            ForEach(store.tracks) { t in BigCard(track: t, queue: store.tracks) }
+                    sectionTitle("Trending Now")
+                    if trending.isEmpty {
+                        HStack(spacing: 10) { ProgressView(); Text("Loading songs…").foregroundStyle(.secondary) }
+                    } else {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 16) { ForEach(trending) { t in BigCard(track: t, queue: trending) } }
+                            .padding(.horizontal, 2)
                         }
-                        .padding(.horizontal, 2)
                     }
 
-                    sectionTitle("All Songs")
-                    ForEach(store.tracks) { t in
-                        TrackRow(track: t, queue: store.tracks)
-                        Divider().opacity(0.5)
+                    sectionTitle("Rap Français / Algérien")
+                    Text("SDM • Werenoi • TIF • Central Cee")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    if rapFR.isEmpty {
+                        HStack(spacing: 10) { ProgressView(); Text("Loading…").foregroundStyle(.secondary) }
+                    } else {
+                        ForEach(rapFR.prefix(8)) { t in
+                            TrackRow(track: t, queue: rapFR)
+                            Divider().opacity(0.5)
+                        }
+                    }
+
+                    if !store.playlists.isEmpty {
+                        sectionTitle("Your Playlists")
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 16) {
+                                ForEach(store.playlists) { pl in
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        PlaylistCover(playlist: pl, size: 150)
+                                        Text(pl.name).font(.headline).lineLimit(1)
+                                        Text("\(pl.trackIDs.count) songs").font(.subheadline).foregroundStyle(.secondary)
+                                    }.frame(width: 150)
+                                }
+                            }.padding(.horizontal, 2)
+                        }
+                    }
+
+                    if !store.tracks.isEmpty {
+                        sectionTitle("All Songs")
+                        ForEach(store.tracks) { t in
+                            TrackRow(track: t, queue: store.tracks)
+                            Divider().opacity(0.5)
+                        }
                     }
                 }
                 .padding(20)
                 .padding(.bottom, 90)
             }
             .navigationTitle("Melodia")
+            .toolbar {
+                Button { showSettings = true } label: { Image(systemName: "gearshape.fill") }
+            }
+            .sheet(isPresented: $showSettings) { SettingsView().environmentObject(player) }
+            .task {
+                if trending.isEmpty { trending = await YouTubeSearch.fetch("top songs 2026 official audio", limit: 15) }
+                if rapFR.isEmpty { rapFR = await YouTubeSearch.fetch("SDM Werenoi TIF rap français official audio", limit: 15) }
+            }
             .onAppear {
                 withAnimation(.spring(response: 0.7, dampingFraction: 0.85)) { appeared = true }
             }
@@ -726,6 +841,67 @@ struct HomeView: View {
 
     func sectionTitle(_ s: String) -> some View {
         Text(s).font(.title2.bold())
+    }
+}
+
+struct PlaylistCover: View {
+    @EnvironmentObject var store: MusicStore
+    let playlist: Playlist
+    var size: CGFloat = 52
+    var body: some View {
+        ZStack {
+            if let name = playlist.coverFileName, let img = ArtworkCache.image(named: name) {
+                Image(uiImage: img).resizable().scaledToFill()
+            } else if let urlStr = playlist.coverArtworkURLString, let url = URL(string: urlStr) {
+                AsyncImage(url: url) { img in img.resizable().scaledToFill() } placeholder: { gradient }
+            } else if let first = playlist.trackIDs.compactMap({ store.track($0) }).first {
+                Artwork(track: first, size: size)
+            } else { gradient.overlay(Image(systemName: "music.note.list").foregroundStyle(.white).font(.system(size: size * 0.4))) }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: size * 0.16, style: .continuous))
+    }
+    var gradient: LinearGradient {
+        let hue = playlist.coverHue ?? 0.95
+        return LinearGradient(colors: [Color(hue: hue, saturation: 0.8, brightness: 0.95),
+                                       Color(hue: (hue + 0.16).truncatingRemainder(dividingBy: 1), saturation: 0.85, brightness: 0.6)],
+                              startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
+}
+
+struct SettingsView: View {
+    @EnvironmentObject var player: Player
+    @Environment(\.dismiss) var dismiss
+    @AppStorage("melodia.offlineOnly") private var offlineOnly = false
+    @AppStorage("melodia.downloadQuality") private var quality = "High"
+    @AppStorage("melodia.sleepMinutes") private var sleepMinutes = 0
+    @AppStorage("melodia.crossfade") private var crossfade = 0.0
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Playback") {
+                    Toggle("Offline Only", isOn: $offlineOnly)
+                    Picker("Download Quality", selection: $quality) {
+                        Text("Standard").tag("Standard"); Text("High").tag("High"); Text("Lossless (when available)").tag("Lossless")
+                    }
+                    Picker("Sleep Timer", selection: $sleepMinutes) {
+                        Text("Off").tag(0); Text("15 minutes").tag(15); Text("30 minutes").tag(30); Text("60 minutes").tag(60)
+                    }
+                    .onChange(of: sleepMinutes) { _, v in player.setSleepTimer(minutes: v) }
+                    VStack(alignment: .leading) {
+                        Text("Crossfade: \(Int(crossfade))s")
+                        Slider(value: $crossfade, in: 0...12, step: 1)
+                    }
+                }
+                Section("About") {
+                    Text("Melodia plays full songs from YouTube with the official player, your Files and MP3 links, and free Audius songs you can download for offline listening.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("Settings")
+            .toolbar { Button("Done") { dismiss() } }
+        }
+        .presentationBackground(.ultraThinMaterial)
     }
 }
 
@@ -921,13 +1097,7 @@ struct PlaylistsView: View {
                         PlaylistDetail(playlistID: pl.id)
                     } label: {
                         HStack(spacing: 12) {
-                            ZStack {
-                                LinearGradient(colors: [.pink, .purple],
-                                               startPoint: .topLeading, endPoint: .bottomTrailing)
-                                Image(systemName: "music.note.list").foregroundStyle(.white)
-                            }
-                            .frame(width: 52, height: 52)
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            PlaylistCover(playlist: pl, size: 52)
                             VStack(alignment: .leading) {
                                 Text(pl.name).font(.body.weight(.medium))
                                 Text("\(pl.trackIDs.count) songs")
@@ -961,17 +1131,105 @@ struct PlaylistsView: View {
 
 struct PlaylistDetail: View {
     @EnvironmentObject var store: MusicStore
+    @Environment(\.dismiss) var dismiss
     let playlistID: UUID
     @State private var showPicker = false
+    @State private var showEdit = false
+    @State private var editName = ""
+    @State private var editDetails = ""
+    @State private var photoItem: PhotosPickerItem? = nil
 
     var playlist: Playlist? { store.playlists.first { $0.id == playlistID } }
     var tracks: [Track] { (playlist?.trackIDs ?? []).compactMap { store.track($0) } }
+    func update(_ change: (inout Playlist) -> Void) {
+        if let i = store.playlists.firstIndex(where: { $0.id == playlistID }) {
+            change(&store.playlists[i]); store.save()
+        }
+    }
 
     var body: some View {
-        TrackList(tracks: tracks)
+        List {
+            if let pl = playlist {
+                Section {
+                    VStack(spacing: 12) {
+                        PlaylistCover(playlist: pl, size: 190)
+                        Text(pl.name).font(.title2.bold())
+                        if let d = pl.details, !d.isEmpty {
+                            Text(d).font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        Text("\(tracks.count) songs").font(.subheadline).foregroundStyle(.secondary)
+                        HStack(spacing: 12) {
+                            PhotosPicker(selection: $photoItem, matching: .images) {
+                                Label("Change Cover", systemImage: "photo")
+                            }
+                            ShareLink(item: pl.name + "\n" + tracks.map { "\($0.title) — \($0.artist)" }.joined(separator: "\n")) {
+                                Label("Share", systemImage: "square.and.arrow.up")
+                            }
+                        }
+                        .font(.subheadline.weight(.semibold)).foregroundStyle(.pink)
+                        HStack(spacing: 10) {
+                            ForEach([0.95, 0.75, 0.55, 0.35, 0.12, 0.0], id: \.self) { hue in
+                                Button {
+                                    update { $0.coverHue = hue; $0.coverArtworkURLString = nil; $0.coverFileName = nil }
+                                } label: {
+                                    Circle().fill(LinearGradient(colors: [Color(hue: hue, saturation: 0.8, brightness: 0.95),
+                                                                          Color(hue: (hue + 0.16).truncatingRemainder(dividingBy: 1), saturation: 0.85, brightness: 0.6)],
+                                                                 startPoint: .topLeading, endPoint: .bottomTrailing))
+                                        .frame(width: 34, height: 34)
+                                }.buttonStyle(.plain)
+                            }
+                        }
+                        if let first = tracks.first, first.artworkURLString != nil {
+                            Button("Use First Song Cover") {
+                                update { $0.coverArtworkURLString = first.artworkURLString; $0.coverFileName = nil }
+                            }.font(.subheadline.weight(.semibold)).foregroundStyle(.pink)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                }
+            }
+            Section {
+                ForEach(tracks) { t in TrackRow(track: t, queue: tracks) }
+                    .onMove { from, to in
+                        update { $0.trackIDs.move(fromOffsets: from, toOffset: to) }
+                    }
+                    .onDelete { idx in
+                        update { $0.trackIDs.remove(atOffsets: idx) }
+                    }
+            }
+        }
+        .listStyle(.plain)
             .navigationTitle(playlist?.name ?? "Playlist")
             .toolbar {
+                EditButton()
                 Button { showPicker = true } label: { Image(systemName: "plus") }
+                Menu {
+                    Button {
+                        editName = playlist?.name ?? ""; editDetails = playlist?.details ?? ""; showEdit = true
+                    } label: { Label("Rename / Description", systemImage: "pencil") }
+                    Button(role: .destructive) {
+                        store.playlists.removeAll { $0.id == playlistID }; dismiss()
+                    } label: { Label("Delete Playlist", systemImage: "trash") }
+                } label: { Image(systemName: "ellipsis.circle") }
+            }
+            .alert("Playlist Settings", isPresented: $showEdit) {
+                TextField("Name", text: $editName)
+                TextField("Description", text: $editDetails)
+                Button("Save") {
+                    if !editName.isEmpty { update { $0.name = editName; $0.details = editDetails } }
+                }
+                Button("Cancel", role: .cancel) {}
+            }
+            .onChange(of: photoItem) { _, item in
+                guard let item else { return }
+                Task {
+                    if let data = try? await item.loadTransferable(type: Data.self) {
+                        let name = "playlist-\(playlistID.uuidString).jpg"
+                        try? data.write(to: MusicStore.musicDirectory.appendingPathComponent(name))
+                        await MainActor.run { update { $0.coverFileName = name; $0.coverArtworkURLString = nil } }
+                    }
+                }
             }
             .sheet(isPresented: $showPicker) {
                 NavigationStack {
@@ -1017,6 +1275,43 @@ struct FavoritesView: View {
             }
             .navigationTitle("Favorites")
         }
+    }
+}
+
+enum YouTubeSearch {
+    static func fetch(_ term: String, limit: Int = 25) async -> [Track] {
+        var comps = URLComponents(string: "https://www.youtube.com/results")!
+        comps.queryItems = [URLQueryItem(name: "search_query", value: term)]
+        var req = URLRequest(url: comps.url!)
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+        req.setValue("en-US", forHTTPHeaderField: "Accept-Language")
+        guard let (data, _) = try? await URLSession.shared.data(for: req),
+              let html = String(data: data, encoding: .utf8) else { return [] }
+        var seen = Set<String>(); var out: [Track] = []
+        let pattern = #""videoId":"([A-Za-z0-9_-]{11})".*?"title":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)"\}\].*?"ownerText":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)""#
+        if let regex = try? NSRegularExpression(pattern: pattern) {
+            let ns = html as NSString
+            for m in regex.matches(in: html, range: NSRange(location: 0, length: ns.length)) {
+                let vid = ns.substring(with: m.range(at: 1))
+                if seen.contains(vid) { continue }
+                seen.insert(vid)
+                func clean(_ raw: String) -> String {
+                    let wrapped = "\"" + raw + "\""
+                    if let d = wrapped.data(using: .utf8),
+                       let v = try? JSONDecoder().decode(String.self, from: d) { return v }
+                    return raw
+                }
+                let title = clean(ns.substring(with: m.range(at: 2)))
+                let artist = clean(ns.substring(with: m.range(at: 3)))
+                out.append(Track(title: title, artist: artist,
+                                 urlString: "https://www.youtube.com/watch?v=" + vid,
+                                 hue: Double(abs(title.hashValue) % 100) / 100.0,
+                                 artworkURLString: "https://i.ytimg.com/vi/" + vid + "/hqdefault.jpg",
+                                 youtubeID: vid))
+                if out.count >= limit { break }
+            }
+        }
+        return out
     }
 }
 
@@ -1160,38 +1455,8 @@ struct SearchView: View {
     func searchYouTube() async {
         let term = query.trimmingCharacters(in: .whitespaces)
         guard !term.isEmpty else { youtube = []; return }
-        var comps = URLComponents(string: "https://www.youtube.com/results")!
-        comps.queryItems = [URLQueryItem(name: "search_query", value: term + " audio")]
-        var req = URLRequest(url: comps.url!)
-        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
-        req.setValue("en-US", forHTTPHeaderField: "Accept-Language")
-        guard let (data, _) = try? await URLSession.shared.data(for: req),
-              let html = String(data: data, encoding: .utf8) else { return }
-        var seen = Set<String>(); var out: [Track] = []
-        let pattern = #""videoId":"([A-Za-z0-9_-]{11})".*?"title":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)"\}\].*?"ownerText":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)""#
-        if let regex = try? NSRegularExpression(pattern: pattern) {
-            let ns = html as NSString
-            for m in regex.matches(in: html, range: NSRange(location: 0, length: ns.length)) {
-                let vid = ns.substring(with: m.range(at: 1))
-                if seen.contains(vid) { continue }
-                seen.insert(vid)
-                func clean(_ raw: String) -> String {
-                    let wrapped = "\"" + raw + "\""
-                    if let d = wrapped.data(using: .utf8),
-                       let v = try? JSONDecoder().decode(String.self, from: d) { return v }
-                    return raw
-                }
-                let title = clean(ns.substring(with: m.range(at: 2)))
-                let artist = clean(ns.substring(with: m.range(at: 3)))
-                out.append(Track(title: title, artist: artist,
-                                 urlString: "https://www.youtube.com/watch?v=" + vid,
-                                 hue: Double(abs(title.hashValue) % 100) / 100.0,
-                                 artworkURLString: "https://i.ytimg.com/vi/" + vid + "/hqdefault.jpg",
-                                 youtubeID: vid))
-                if out.count >= 25 { break }
-            }
-        }
-        if !Task.isCancelled { youtube = out }
+        let results = await YouTubeSearch.fetch(term + " audio")
+        if !Task.isCancelled { youtube = results }
     }
 
     struct AudiusResponse: Decodable {
