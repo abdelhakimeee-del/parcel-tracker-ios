@@ -24,3 +24,31 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGNING_REQUIRED: NO
+  Melodia:
+    type: application
+    platform: iOS
+    sources:
+      - Melodia
+    info:
+      path: Melodia/Info.plist
+      properties:
+        CFBundleDisplayName: Melodia
+        UILaunchStoryboardName: ""
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIBackgroundModes: [audio]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.abdelhakim.melodia
+        PRODUCT_NAME: Melodia
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO
+schemes:
+  ParcelTracker:
+    build:
+      targets:
+        Melodia: all
