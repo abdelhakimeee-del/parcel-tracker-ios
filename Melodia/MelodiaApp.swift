@@ -3187,29 +3187,29 @@ struct MiniPlayer: View {
                                 : 0.3
                             Circle()
                                 .fill(Color(red: 0.98, green: 0.18, blue: 0.28).opacity(phase))
-                                .frame(width: 3.5, height: 3.5)
+                                .frame(width: 3, height: 3)
                         }
                     }
                     .offset(y: player.isPlaying ? CGFloat(sin(t * 4.2 + Double(i) * 1.3)) * 2.5 : 0)
                 }
             }
-            .frame(width: 30, height: 22)
+            .frame(width: 26, height: 18)
         }
     }
 
     var body: some View {
         if let t = player.current {
-            HStack(spacing: 12) {
-                Artwork(track: t, size: 48, playing: player.isPlaying)
+            HStack(spacing: 9) {
+                Artwork(track: t, size: 36, playing: player.isPlaying)
                     .matchedGeometryEffect(id: "artwork", in: namespace)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                VStack(alignment: .leading, spacing: 2) {
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                VStack(alignment: .leading, spacing: 1) {
                     Text(t.title)
-                        .font(.subheadline.weight(.bold))
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
                     Text(t.artist)
-                        .font(.caption)
+                        .font(.system(size: 11))
                         .foregroundStyle(.white.opacity(0.55))
                         .lineLimit(1)
                 }
@@ -3217,33 +3217,33 @@ struct MiniPlayer: View {
                 redDots
                 Button { player.toggle() } label: {
                     Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 24, weight: .semibold))
+                        .font(.system(size: 19, weight: .semibold))
                         .foregroundStyle(.white)
                         .contentTransition(.symbolEffect(.replace))
-                        .frame(width: 36, height: 44)
+                        .frame(width: 30, height: 36)
                 }
                 Button { player.next() } label: {
                     Image(systemName: "forward.fill")
-                        .font(.system(size: 22, weight: .semibold))
+                        .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(.white)
-                        .frame(width: 36, height: 44)
+                        .frame(width: 30, height: 36)
                 }
             }
-            .padding(.leading, 10)
-            .padding(.trailing, 14)
-            .padding(.vertical, 9)
+            .padding(.leading, 8)
+            .padding(.trailing, 10)
+            .padding(.vertical, 6)
             .background(
-                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
                     .fill(.ultraThinMaterial)
                     .overlay(
-                        RoundedRectangle(cornerRadius: 28, style: .continuous)
+                        RoundedRectangle(cornerRadius: 22, style: .continuous)
                             .fill(Color.black.opacity(0.55))
                     )
                     .overlay(
-                        RoundedRectangle(cornerRadius: 28, style: .continuous)
+                        RoundedRectangle(cornerRadius: 22, style: .continuous)
                             .strokeBorder(Color.white.opacity(0.28), lineWidth: 0.8)
                     )
-                    .shadow(color: .black.opacity(0.45), radius: 18, y: 8)
+                    .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
             )
             .environment(\.colorScheme, .dark)
         }
