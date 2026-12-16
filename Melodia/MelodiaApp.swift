@@ -854,7 +854,6 @@ struct GlassCard: ViewModifier {
                     .stroke(LinearGradient(colors: [.white.opacity(0.55), .white.opacity(0.08), .white.opacity(0.25)],
                                            startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1)
             )
-            .shadow(color: .black.opacity(0.14), radius: 14, y: 6)
     }
 }
 
@@ -962,71 +961,90 @@ struct SplashView: View {
     func finish() {
         guard !finished else { return }
         finished = true
-        withAnimation(.easeInOut(duration: 0.55)) { leaving = true }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { onFinish() }
+        withAnimation(.easeInOut(duration: 0.5)) { leaving = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { onFinish() }
     }
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            // Living colour wash behind the logo.
-            RadialGradient(colors: [Color.pink.opacity(0.45), Color.purple.opacity(0.25), .clear],
-                           center: .center, startRadius: 10, endRadius: 340)
+            // Slow cinematic colour nebula.
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { ctx in
+                let t = ctx.date.timeIntervalSinceReferenceDate
+                ZStack {
+                    RadialGradient(colors: [Color.pink.opacity(0.50), .clear],
+                                   center: UnitPoint(x: 0.30 + 0.10 * sin(t * 0.6),
+                                                     y: 0.36 + 0.08 * cos(t * 0.5)),
+                                   startRadius: 10, endRadius: 360)
+                    RadialGradient(colors: [Color.purple.opacity(0.45), .clear],
+                                   center: UnitPoint(x: 0.72 + 0.08 * cos(t * 0.5),
+                                                     y: 0.62 + 0.08 * sin(t * 0.45)),
+                                   startRadius: 10, endRadius: 380)
+                }
                 .ignoresSafeArea()
-                .scaleEffect(appeared ? 1.15 : 0.7)
                 .opacity(appeared ? 1 : 0)
+            }
 
-            VStack(spacing: 26) {
-                // Glowing waveform mark, like the chosen app icon.
+            VStack(spacing: 30) {
+                // Living waveform inside a Liquid Glass capsule.
                 TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { ctx in
                     let t = ctx.date.timeIntervalSinceReferenceDate
-                    HStack(alignment: .center, spacing: 7) {
-                        ForEach(0..<13, id: \.self) { i in
-                            let center = 1.0 - abs(Double(i) - 6.0) / 7.0
-                            let wave = 0.35 + 0.65 * abs(sin(t * 3.4 + Double(i) * 0.55))
-                            let h = 18.0 + 92.0 * center * wave
+                    HStack(alignment: .center, spacing: 6) {
+                        ForEach(0..<17, id: \.self) { i in
+                            let center = 1.0 - abs(Double(i) - 8.0) / 9.0
+                            let wave = 0.30 + 0.70 * abs(sin(t * 3.8 + Double(i) * 0.5)
+                                                          * cos(t * 1.7 + Double(i) * 0.23))
                             Capsule()
                                 .fill(LinearGradient(
-                                    colors: [Color(red: 1.0, green: 0.25, blue: 0.45),
-                                             Color(red: 0.62, green: 0.25, blue: 1.0)],
+                                    colors: [Color(red: 1.0, green: 0.30, blue: 0.48),
+                                             Color(red: 0.66, green: 0.30, blue: 1.0)],
                                     startPoint: .top, endPoint: .bottom))
-                                .frame(width: 9, height: appeared ? h : 8)
-                                .shadow(color: .pink.opacity(0.85), radius: 12)
+                                .frame(width: 7, height: appeared ? 14 + 86 * center * wave : 7)
                         }
                     }
-                    .frame(height: 120)
+                    .frame(height: 108)
+                    .padding(.horizontal, 30).padding(.vertical, 20)
+                    .liquidGlass(radius: 999)
                 }
-                .scaleEffect(appeared ? 1 : 0.6)
+                .scaleEffect(appeared ? 1 : 0.55)
                 .opacity(appeared ? 1 : 0)
 
-                // Letter-by-letter wordmark.
-                HStack(spacing: 1) {
-                    ForEach(Array("Melodia".enumerated()), id: \.offset) { idx, ch in
-                        Text(String(ch))
-                            .font(.system(size: 46, weight: .bold, design: .rounded))
-                            .foregroundStyle(.white)
-                            .opacity(appeared ? 1 : 0)
-                            .offset(y: appeared ? 0 : 26)
-                            .animation(.spring(response: 0.55, dampingFraction: 0.72)
-                                .delay(0.25 + Double(idx) * 0.07), value: appeared)
+                VStack(spacing: 10) {
+                    HStack(spacing: 1) {
+                        ForEach(Array("Melodia".enumerated()), id: \.offset) { idx, ch in
+                            Text(String(ch))
+                                .font(.system(size: 52, weight: .bold, design: .rounded))
+                                .foregroundStyle(LinearGradient(
+                                    colors: [.white, Color(red: 1.0, green: 0.55, blue: 0.70)],
+                                    startPoint: .top, endPoint: .bottom))
+                                .opacity(appeared ? 1 : 0)
+                                .offset(y: appeared ? 0 : 30)
+                                .blur(radius: appeared ? 0 : 6)
+                                .animation(.spring(response: 0.55, dampingFraction: 0.72)
+                                    .delay(0.20 + Double(idx) * 0.06), value: appeared)
+                        }
                     }
+                    Capsule()
+                        .fill(LinearGradient(colors: [.pink, .purple],
+                                             startPoint: .leading, endPoint: .trailing))
+                        .frame(width: appeared ? 120 : 0, height: 3)
+                        .animation(.easeOut(duration: 0.7).delay(0.65), value: appeared)
+                    Text("Your music, beautifully")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.70))
+                        .opacity(appeared ? 1 : 0)
+                        .animation(.easeOut(duration: 0.6).delay(0.85), value: appeared)
                 }
-                Text("Your music, beautifully")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.65))
-                    .opacity(appeared ? 1 : 0)
-                    .offset(y: appeared ? 0 : 12)
-                    .animation(.easeOut(duration: 0.6).delay(0.85), value: appeared)
             }
-            .scaleEffect(leaving ? 1.18 : 1)
+            .scaleEffect(leaving ? 1.22 : 1)
             .opacity(leaving ? 0 : 1)
-            .blur(radius: leaving ? 10 : 0)
+            .blur(radius: leaving ? 12 : 0)
         }
         .contentShape(Rectangle())
         .onTapGesture { finish() }
         .onAppear {
-            withAnimation(.spring(response: 0.85, dampingFraction: 0.78)) { appeared = true }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.3) { finish() }
+            withAnimation(.spring(response: 0.8, dampingFraction: 0.78)) { appeared = true }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { finish() }
         }
     }
 }
@@ -4026,6 +4044,16 @@ struct FullPlayer: View {
                     .ignoresSafeArea()
                     .animation(.easeInOut(duration: 0.8), value: bgTop)
                     .animation(.easeInOut(duration: 0.8), value: bgBottom)
+                // Living colour wash drifting behind the cover.
+                TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { ctx in
+                    let t = ctx.date.timeIntervalSinceReferenceDate
+                    RadialGradient(colors: [bgTop.opacity(0.55), .clear],
+                                   center: UnitPoint(x: 0.5 + 0.18 * sin(t * 0.35),
+                                                     y: 0.32 + 0.10 * cos(t * 0.28)),
+                                   startRadius: 20, endRadius: 420)
+                        .ignoresSafeArea()
+                        .blendMode(.screen)
+                }
 
                 if let t = player.current {
                     let artSize = min(geo.size.width - 56, geo.size.height * 0.38, 340)
@@ -4036,7 +4064,6 @@ struct FullPlayer: View {
                         Artwork(track: t, size: artSize, playing: player.isPlaying)
                                 .matchedGeometryEffect(id: "artwork", in: namespace)
                                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                                .shadow(color: .black.opacity(0.55), radius: 28, y: 16)
                                 .scaleEffect((player.isPlaying ? 1.0 : 0.9) * (appeared ? 1 : 0.75))
                                 .opacity(appeared ? 1 : 0)
                                 .animation(.spring(response: 0.6, dampingFraction: 0.78),
@@ -4195,7 +4222,6 @@ struct FullPlayer: View {
                     .font(.system(size: 21, weight: .semibold))
                     .foregroundStyle(.white)
                     .frame(height: 30)
-                    .shadow(color: .white.opacity(0.35), radius: 6)
                 Text(label).font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.85))
             }
