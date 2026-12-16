@@ -3056,6 +3056,7 @@ struct SearchView: View {
     @State private var youtubeSearching = false
     @State private var audius: [Track] = []
     @State private var audiusError: String? = nil
+    @State private var recentSearches: [String] = UserDefaults.standard.stringArray(forKey: "melodia.recentSearches") ?? []
 
     var libraryResults: [Track] {
         if query.isEmpty { return store.songsNewestFirst }
@@ -3067,46 +3068,227 @@ struct SearchView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                Picker("Scope", selection: $scope) {
-                    Text("Songs").tag(0)
-                    Text("Free Full").tag(1)
-                    Text("Catalog").tag(2)
-                    Text("Library").tag(3)
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 20)
-                .padding(.bottom, 8)
-
-                if !query.trimmingCharacters(in: .whitespaces).isEmpty && scope == 0 {
-                    suggestionsView
-                }
-
-                if scope == 3 {
-                    TrackList(tracks: libraryResults)
-                } else if scope == 0 {
-                    songsList
-                } else if scope == 1 {
-                    fullList(tracks: audius, emptyTitle: "Search free full songs", error: audiusError,
-                             footer: "Full songs from Audius, a free music platform. Tap the download icon to save for offline listening.")
+            Group {
+                if query.trimmingCharacters(in: .whitespaces).isEmpty {
+                    recentlySearchedView
                 } else {
-                    catalogList
+                    searchResultsView
                 }
             }
             .navigationTitle("Search")
             .navigationBarTitleDisplayMode(.large)
-            .searchable(text: $query, prompt: "Songs, artists, albums")
+            .searchable(text: $query, prompt: "Artists, Songs, Lyrics, and More")
+            .onSubmit(of: .search) { rememberSearch(query) }
             .task(id: query) {
-                // Live autocomplete: catalog first (fast, with covers),
-                // then full-song sources in parallel. Changing the text
-                // cancels this task, so stale requests never land.
                 await searchCatalog()
                 if Task.isCancelled { return }
                 async let yt: Void = searchYouTube()
                 async let au: Void = searchAudius()
                 _ = await (yt, au)
             }
-            .animation(.spring(response: 0.4, dampingFraction: 0.85), value: catalog.count)
+            .animation(.spring(response: 0.45, dampingFraction: 0.85), value: catalog.count)
+            .animation(.spring(response: 0.45, dampingFraction: 0.85), value: youtube.count)
+        }
+    }
+
+    func rememberSearch(_ term: String) {
+        let t = term.trimmingCharacters(in: .whitespaces)
+        guard !t.isEmpty else { return }
+        recentSearches.removeAll { $0.caseInsensitiveCompare(t) == .orderedSame }
+        recentSearches.insert(t, at: 0)
+        recentSearches = Array(recentSearches.prefix(12))
+        UserDefaults.standard.set(recentSearches, forKey: "melodia.recentSearches")
+    }
+
+    @ViewBuilder var recentlySearchedView: some View {
+        List {
+            if !recentSearches.isEmpty {
+                Section {
+                    ForEach(recentSearches, id: \.self) { term in
+                        Button {
+                            withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) { query = term }
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                                Text(term).foregroundStyle(.primary)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                } header: {
+                    HStack {
+                        Text("Recently Searched")
+                        Spacer()
+                        Button("Clear") {
+                            withAnimation {
+                                recentSearches = []
+                                UserDefaults.standard.removeObject(forKey: "melodia.recentSearches")
+                            }
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.pink)
+                        .textCase(nil)
+                    }
+                }
+            } else {
+                ContentUnavailableView("Search", systemImage: "magnifyingglass",
+                    description: Text("Artists, songs, albums and lyrics — all in one place."))
+            }
+        }
+        .listStyle(.plain)
+        .transition(.opacity)
+    }
+
+    /// One comprehensive search, Apple Music style: query suggestions,
+    /// artist (circular), albums and songs with covers, full-song
+    /// results, every row playable, three-dot Download everywhere.
+    @ViewBuilder var searchResultsView: some View {
+        List {
+            // Live query suggestions
+            let suggestions = Array(Set(catalog.prefix(8).map { $0.artistName } +
+                                       catalog.prefix(8).map { "\($0.artistName) \($0.trackName)" }))
+                .filter { $0.caseInsensitiveCompare(query) != .orderedSame }
+                .prefix(3)
+            if !suggestions.isEmpty {
+                Section {
+                    ForEach(Array(suggestions), id: \.self) { term in
+                        Button {
+                            rememberSearch(term)
+                            withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) { query = term }
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                                Text(term.lowercased()).foregroundStyle(.primary).lineLimit(1)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            // Artists (circular)
+            let artists = Array(Set(catalog.map { $0.artistName })).prefix(4)
+            if !artists.isEmpty {
+                Section {
+                    ForEach(Array(artists), id: \.self) { artist in
+                        NavigationLink {
+                            ArtistPage(artist: artist,
+                                       cover: catalog.first(where: { $0.artistName == artist })?.artworkLarge)
+                        } label: {
+                            HStack(spacing: 12) {
+                                AsyncImage(url: catalog.first(where: { $0.artistName == artist })?.artworkLarge.flatMap(URL.init)) { img in
+                                    img.resizable().scaledToFill()
+                                } placeholder: {
+                                    LinearGradient(colors: [.pink, .purple],
+                                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                                }
+                                .frame(width: 48, height: 48)
+                                .clipShape(Circle())
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(artist).foregroundStyle(.primary).lineLimit(1)
+                                    Text("Artist").font(.subheadline).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // Albums / singles
+            let albums = catalog.filter { $0.collectionName != nil }.prefix(5)
+            if !albums.isEmpty {
+                Section {
+                    ForEach(Array(albums)) { song in
+                        NavigationLink {
+                            AlbumPage(song: song)
+                        } label: {
+                            HStack(spacing: 12) {
+                                AsyncImage(url: song.artworkLarge.flatMap(URL.init)) { img in
+                                    img.resizable().scaledToFill()
+                                } placeholder: {
+                                    LinearGradient(colors: [.pink, .purple],
+                                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                                }
+                                .frame(width: 48, height: 48)
+                                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(song.collectionName ?? song.trackName)
+                                        .foregroundStyle(.primary).lineLimit(1)
+                                    Text("Album • \(song.artistName)")
+                                        .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // Songs (full results first, catalog playable always)
+            if !youtube.isEmpty || !catalog.isEmpty {
+                Section {
+                    ForEach(youtube) { t in TrackRow(track: t, queue: youtube) }
+                    ForEach(catalog.prefix(15)) { song in catalogSongRow(song) }
+                } header: { Text("Songs") }
+            } else if youtubeSearching || searching {
+                HStack { Spacer(); ProgressView("Searching…"); Spacer() }
+            } else {
+                ContentUnavailableView.search(text: query)
+            }
+            if !audius.isEmpty {
+                Section {
+                    ForEach(audius.prefix(8)) { t in TrackRow(track: t, queue: audius) }
+                } header: { Text("Free Full Songs") }
+            }
+        }
+        .listStyle(.plain)
+        .transition(.opacity)
+    }
+
+    @ViewBuilder func catalogSongRow(_ song: CatalogSong) -> some View {
+        HStack(spacing: 11) {
+            Button {
+                rememberSearch("\(song.artistName) \(song.trackName)")
+                playSuggestion(song)
+            } label: {
+                HStack(spacing: 11) {
+                    AsyncImage(url: song.artworkLarge.flatMap(URL.init)) { img in
+                        img.resizable().scaledToFill()
+                    } placeholder: {
+                        LinearGradient(colors: [.pink, .purple],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing)
+                    }
+                    .frame(width: 48, height: 48)
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(song.trackName).foregroundStyle(.primary).lineLimit(1)
+                        Text("Song • \(song.artistName)")
+                            .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Menu {
+                Button { playSuggestion(song) } label: { Label("Play", systemImage: "play.fill") }
+                Button {
+                    _ = store.addCatalogTrack(song.asTrack())
+                    player.notice = "Saved to Songs. Catalog songs play inside Melodia; direct MP3/M4A and Free Full songs download for offline."
+                } label: { Label("Download", systemImage: "arrow.down.circle.fill") }
+                NavigationLink {
+                    ArtistPage(artist: song.artistName, cover: song.artworkLarge)
+                } label: { Label("Go to Artist", systemImage: "music.mic") }
+                NavigationLink {
+                    AlbumPage(song: song)
+                } label: { Label("Go to Album", systemImage: "square.stack.fill") }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 30, height: 40)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
         }
     }
 
@@ -3435,6 +3617,303 @@ struct SearchView: View {
         if Task.isCancelled { return }
         catalog = results
         searchError = results.isEmpty ? "Check your connection and try again." : nil
+    }
+}
+
+
+// MARK: - Artist & Album pages (Apple Music style)
+
+struct ArtistPage: View {
+    @EnvironmentObject var store: MusicStore
+    @EnvironmentObject var player: Player
+    let artist: String
+    var cover: String? = nil
+    @State private var songs: [CatalogSong] = []
+    @State private var loading = true
+
+    var albums: [CatalogSong] {
+        var seen = Set<String>()
+        return songs.filter { song in
+            guard let album = song.collectionName else { return false }
+            return seen.insert(album).inserted
+        }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 20) {
+                AsyncImage(url: (cover ?? songs.first?.artworkLarge).flatMap(URL.init)) { img in
+                    img.resizable().scaledToFill()
+                } placeholder: {
+                    LinearGradient(colors: [.pink, .purple],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                }
+                .frame(width: 170, height: 170)
+                .clipShape(Circle())
+                .padding(.top, 12)
+                Text(artist).font(.title.bold()).multilineTextAlignment(.center)
+                HStack(spacing: 14) {
+                    Button { playSongs(shuffled: false) } label: {
+                        Label("Play", systemImage: "play.fill")
+                            .fontWeight(.semibold)
+                            .padding(.horizontal, 34).padding(.vertical, 11)
+                            .background(Capsule().fill(.white))
+                            .foregroundStyle(.black)
+                    }
+                    .buttonStyle(.plain)
+                    Button { playSongs(shuffled: true) } label: {
+                        Image(systemName: "shuffle")
+                            .font(.headline)
+                            .frame(width: 46, height: 46)
+                            .liquidGlass(radius: 999)
+                    }
+                    .buttonStyle(.plain)
+                    Button {
+                        for song in songs { _ = store.addCatalogTrack(song.asTrack()) }
+                        player.notice = "Added \(songs.count) songs to your Library."
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.headline)
+                            .frame(width: 46, height: 46)
+                            .liquidGlass(radius: 999)
+                    }
+                    .buttonStyle(.plain)
+                }
+                if loading {
+                    ProgressView("Loading…").padding(.top, 20)
+                } else {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Top Songs").font(.title2.bold())
+                        ForEach(Array(songs.prefix(8).enumerated()), id: \.element.id) { index, song in
+                            songRow(song, number: index + 1)
+                            Divider().opacity(0.4)
+                        }
+                    }
+                    if !albums.isEmpty {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("Albums").font(.title2.bold())
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 16) {
+                                    ForEach(albums.prefix(10)) { song in
+                                        NavigationLink { AlbumPage(song: song) } label: {
+                                            VStack(alignment: .leading, spacing: 7) {
+                                                AsyncImage(url: song.artworkLarge.flatMap(URL.init)) { img in
+                                                    img.resizable().scaledToFill()
+                                                } placeholder: {
+                                                    LinearGradient(colors: [.pink, .purple],
+                                                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                                                }
+                                                .frame(width: 142, height: 142)
+                                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                                Text(song.collectionName ?? song.trackName)
+                                                    .font(.subheadline.weight(.semibold))
+                                                    .foregroundStyle(.primary).lineLimit(1)
+                                                Text(song.releaseDate.map { String($0.prefix(4)) } ?? "")
+                                                    .font(.caption).foregroundStyle(.secondary)
+                                            }
+                                            .frame(width: 142, alignment: .leading)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(20).padding(.bottom, 150)
+        }
+        .navigationTitle(artist)
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            songs = await CatalogAPI.search(artist, limit: 30)
+                .filter { $0.artistName.localizedCaseInsensitiveContains(artist) || artist.localizedCaseInsensitiveContains($0.artistName) }
+            if songs.isEmpty { songs = await CatalogAPI.search(artist, limit: 30) }
+            loading = false
+        }
+    }
+
+    @ViewBuilder func songRow(_ song: CatalogSong, number: Int) -> some View {
+        HStack(spacing: 12) {
+            Text("\(number)").foregroundStyle(.secondary).frame(width: 22)
+            Button { playSong(song) } label: {
+                HStack(spacing: 12) {
+                    AsyncImage(url: song.artworkLarge.flatMap(URL.init)) { img in
+                        img.resizable().scaledToFill()
+                    } placeholder: {
+                        LinearGradient(colors: [.pink, .purple],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing)
+                    }
+                    .frame(width: 46, height: 46)
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(song.trackName).foregroundStyle(.primary).lineLimit(1)
+                        Text(song.collectionName ?? artist)
+                            .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Menu {
+                Button { playSong(song) } label: { Label("Play", systemImage: "play.fill") }
+                Button {
+                    _ = store.addCatalogTrack(song.asTrack())
+                    player.notice = "Saved to Songs. Catalog songs play inside Melodia; direct MP3/M4A and Free Full songs download for offline."
+                } label: { Label("Download", systemImage: "arrow.down.circle.fill") }
+            } label: {
+                Image(systemName: "ellipsis").foregroundStyle(.secondary)
+                    .frame(width: 30, height: 40).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    func playSong(_ song: CatalogSong) {
+        Task {
+            let hints = [(title: song.trackName, artist: song.artistName, artwork: song.artworkLarge)]
+            if let results = try? await YouTubeSearch.smart(
+                term: "\(song.artistName) \(song.trackName)", hints: hints),
+               let first = results.first {
+                await MainActor.run { player.play(first, queue: results) }
+            } else {
+                let preview = song.asTrack()
+                await MainActor.run { player.play(preview, queue: [preview]) }
+            }
+        }
+    }
+
+    func playSongs(shuffled: Bool) {
+        guard let first = shuffled ? songs.randomElement() : songs.first else { return }
+        player.shuffle = shuffled
+        playSong(first)
+    }
+}
+
+struct AlbumPage: View {
+    @EnvironmentObject var store: MusicStore
+    @EnvironmentObject var player: Player
+    let song: CatalogSong
+    @State private var tracks: [CatalogSong] = []
+    @State private var loading = true
+
+    var albumName: String { song.collectionName ?? song.trackName }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 18) {
+                AsyncImage(url: song.artworkLarge.flatMap(URL.init)) { img in
+                    img.resizable().scaledToFill()
+                } placeholder: {
+                    LinearGradient(colors: [.pink, .purple],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                }
+                .frame(width: 260, height: 260)
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .padding(.top, 12)
+                VStack(spacing: 4) {
+                    Text(albumName).font(.title2.bold()).multilineTextAlignment(.center)
+                    NavigationLink {
+                        ArtistPage(artist: song.artistName, cover: song.artworkLarge)
+                    } label: {
+                        Text(song.artistName).font(.headline).foregroundStyle(.pink)
+                    }
+                    Text([song.primaryGenreName, song.releaseDate.map { String($0.prefix(4)) }]
+                        .compactMap { $0 }.joined(separator: " • "))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                HStack(spacing: 14) {
+                    Button { playAlbum(shuffled: true) } label: {
+                        Image(systemName: "shuffle")
+                            .font(.headline)
+                            .frame(width: 46, height: 46)
+                            .liquidGlass(radius: 999)
+                    }
+                    .buttonStyle(.plain)
+                    Button { playAlbum(shuffled: false) } label: {
+                        Label("Play", systemImage: "play.fill")
+                            .fontWeight(.semibold)
+                            .padding(.horizontal, 40).padding(.vertical, 11)
+                            .background(Capsule().fill(.white))
+                            .foregroundStyle(.black)
+                    }
+                    .buttonStyle(.plain)
+                    Button {
+                        for t in tracks { _ = store.addCatalogTrack(t.asTrack()) }
+                        player.notice = "Added \(tracks.count) songs to your Library."
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.headline)
+                            .frame(width: 46, height: 46)
+                            .liquidGlass(radius: 999)
+                    }
+                    .buttonStyle(.plain)
+                }
+                if loading {
+                    ProgressView("Loading…").padding(.top, 16)
+                } else {
+                    VStack(alignment: .leading, spacing: 12) {
+                        ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
+                            HStack(spacing: 12) {
+                                Text("\(index + 1)").foregroundStyle(.secondary).frame(width: 24)
+                                Button { playTrack(track) } label: {
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(track.trackName).foregroundStyle(.primary).lineLimit(1)
+                                        Text(track.artistName)
+                                            .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                Menu {
+                                    Button { playTrack(track) } label: { Label("Play", systemImage: "play.fill") }
+                                    Button {
+                                        _ = store.addCatalogTrack(track.asTrack())
+                                        player.notice = "Saved to Songs. Catalog songs play inside Melodia; direct MP3/M4A and Free Full songs download for offline."
+                                    } label: { Label("Download", systemImage: "arrow.down.circle.fill") }
+                                } label: {
+                                    Image(systemName: "ellipsis").foregroundStyle(.secondary)
+                                        .frame(width: 30, height: 40).contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            Divider().opacity(0.4)
+                        }
+                    }
+                }
+            }
+            .padding(20).padding(.bottom, 150)
+        }
+        .navigationTitle(albumName)
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            let results = await CatalogAPI.search("\(song.artistName) \(albumName)", limit: 30)
+            let inAlbum = results.filter { ($0.collectionName ?? "") == albumName }
+            tracks = inAlbum.isEmpty ? [song] : inAlbum
+            loading = false
+        }
+    }
+
+    func playTrack(_ track: CatalogSong) {
+        Task {
+            let hints = [(title: track.trackName, artist: track.artistName, artwork: track.artworkLarge)]
+            if let results = try? await YouTubeSearch.smart(
+                term: "\(track.artistName) \(track.trackName)", hints: hints),
+               let first = results.first {
+                await MainActor.run { player.play(first, queue: results) }
+            } else {
+                let preview = track.asTrack()
+                await MainActor.run { player.play(preview, queue: [preview]) }
+            }
+        }
+    }
+
+    func playAlbum(shuffled: Bool) {
+        guard let first = shuffled ? tracks.randomElement() : tracks.first else { return }
+        player.shuffle = shuffled
+        playTrack(first)
     }
 }
 
