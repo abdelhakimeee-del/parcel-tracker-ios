@@ -378,6 +378,90 @@ final class MusicStore: ObservableObject {
         }
     }
 
+
+    /// Download from the Download tab: progress, real cover saved locally,
+    /// optional M4A conversion at the chosen quality, lands in Songs.
+    func downloadLinkTrack(_ t: Track, format: String, quality: String) {
+        guard let url = URL(string: t.urlString), downloadProgress[t.id] == nil else { return }
+        if !tracks.contains(where: { $0.id == t.id }) { tracks.insert(t, at: 0) }
+        downloadProgress[t.id] = 0
+        downloadError = nil
+        Task { @MainActor in
+            do {
+                let (bytes, response) = try await URLSession.shared.bytes(from: url)
+                let total = response.expectedContentLength
+                var data = Data()
+                if total > 0 { data.reserveCapacity(Int(total)) }
+                var received: Int64 = 0
+                for try await byte in bytes {
+                    data.append(byte); received += 1
+                    if total > 0 && received % 65536 == 0 {
+                        downloadProgress[t.id] = Double(received) / Double(total)
+                    }
+                }
+                guard data.count > 10000 else { throw URLError(.badServerResponse) }
+                var ext = url.pathExtension.lowercased()
+                if ext.isEmpty || ext.count > 5 {
+                    let mime = response.mimeType ?? ""
+                    ext = mime.contains("mp4") ? "m4a" : "mp3"
+                }
+                let base = t.title.replacingOccurrences(of: "/", with: "-")
+                func uniqueName(_ e: String) -> String {
+                    var name = "\(base).\(e)"; var n = 2
+                    while FileManager.default.fileExists(
+                        atPath: MusicStore.musicDirectory.appendingPathComponent(name).path) {
+                        name = "\(base)-\(n).\(e)"; n += 1
+                    }
+                    return name
+                }
+                var name = uniqueName(ext)
+                var dest = MusicStore.musicDirectory.appendingPathComponent(name)
+                try data.write(to: dest)
+                var finalSize = Int64(data.count)
+
+                // Optional M4A conversion at the chosen quality.
+                if format == "M4A" && ext != "m4a" {
+                    let preset = quality == "Standard" ? AVAssetExportPresetLowQuality
+                        : (quality == "Best" ? AVAssetExportPresetHighestQuality
+                           : AVAssetExportPresetMediumQuality)
+                    let asset = AVURLAsset(url: dest)
+                    if let session = AVAssetExportSession(asset: asset, presetName: preset) {
+                        let m4aName = uniqueName("m4a")
+                        let m4aDest = MusicStore.musicDirectory.appendingPathComponent(m4aName)
+                        session.outputURL = m4aDest
+                        session.outputFileType = .m4a
+                        await session.export()
+                        if session.status == .completed {
+                            try? FileManager.default.removeItem(at: dest)
+                            name = m4aName; dest = m4aDest
+                            finalSize = Int64((try? FileManager.default
+                                .attributesOfItem(atPath: dest.path)[.size] as? Int) ?? data.count)
+                        }
+                    }
+                }
+
+                // Save the real cover inside the app so it shows offline
+                // and on the lock screen.
+                var coverName: String? = nil
+                if let artStr = t.artworkURLString, let artURL = URL(string: artStr),
+                   let (artData, _) = try? await URLSession.shared.data(from: artURL) {
+                    coverName = saveCoverImage(artData, for: t)
+                }
+
+                if let i = tracks.firstIndex(where: { $0.id == t.id }) {
+                    tracks[i].localFileName = name
+                    tracks[i].fileSize = finalSize
+                    if let coverName { tracks[i].artworkFileName = coverName }
+                    tracks[i].addedAt = Date()
+                }
+                downloadProgress[t.id] = nil
+            } catch {
+                downloadProgress[t.id] = nil
+                downloadError = "Download failed for \(t.title). Check the link and connection."
+            }
+        }
+    }
+
     func removeDownload(_ t: Track) {
         guard let name = t.localFileName, !t.urlString.isEmpty else { return }
         try? FileManager.default.removeItem(at: MusicStore.musicDirectory.appendingPathComponent(name))
@@ -811,6 +895,8 @@ struct RootView: View {
                     .tabItem { Label("Library", systemImage: "music.note.list") }
                 FavoritesView().tag(2)
                     .tabItem { Label("Favorites", systemImage: "heart.fill") }
+                DownloadView().tag(4)
+                    .tabItem { Label("Download", systemImage: "arrow.down.circle.fill") }
                 SearchView().tag(3)
                     .tabItem { Label("Search", systemImage: "magnifyingglass") }
             }
@@ -2180,6 +2266,489 @@ struct SearchView: View {
         } catch {
             if !Task.isCancelled { searchError = "Check your connection and try again." }
         }
+    }
+}
+
+// MARK: - Download tab (paste a link, get the song with its real cover)
+
+struct LinkAnalysis: Identifiable {
+    var id = UUID()
+    var title: String
+    var artist: String
+    var album: String? = nil
+    var genre: String? = nil
+    var year: String? = nil
+    var artworkURLString: String? = nil
+    var downloadURLString: String? = nil   // nil = platform does not allow downloading
+    var sourceFormat: String = "mp3"
+    var sourceName: String = "Direct link"
+    var youtubeID: String? = nil
+    var note: String? = nil
+    var fileSize: Int64? = nil
+}
+
+enum LinkAnalyzer {
+    static let audioExts = ["mp3", "m4a", "aac", "wav", "flac", "ogg", "opus", "aiff", "caf"]
+
+    static func cleanName(_ raw: String) -> String {
+        var s = raw.removingPercentEncoding ?? raw
+        s = s.replacingOccurrences(of: "_", with: " ")
+             .replacingOccurrences(of: "+", with: " ")
+        for junk in ["(Official Audio)", "(Official Video)", "[Official Audio]",
+                     "(official audio)", "(Audio Officiel)", "(Lyrics)", "(Paroles)"] {
+            s = s.replacingOccurrences(of: junk, with: "")
+        }
+        return s.trimmingCharacters(in: .whitespaces)
+    }
+
+    static func splitArtistTitle(_ raw: String) -> (artist: String?, title: String) {
+        let s = cleanName(raw)
+        for sep in [" - ", " – ", " — ", " | "] {
+            let parts = s.components(separatedBy: sep)
+            if parts.count >= 2 {
+                return (parts[0].trimmingCharacters(in: .whitespaces),
+                        parts.dropFirst().joined(separator: sep).trimmingCharacters(in: .whitespaces))
+            }
+        }
+        return (nil, s)
+    }
+
+    /// Real cover / album / genre / year from the music catalog.
+    static func enrich(_ a: inout LinkAnalysis) async {
+        let term = [a.artist, a.title].filter { !$0.isEmpty && $0 != "Unknown Artist" }
+            .joined(separator: " ")
+        guard !term.isEmpty else { return }
+        var comps = URLComponents(string: "https://itunes.apple.com/search")!
+        comps.queryItems = [URLQueryItem(name: "term", value: term),
+                            URLQueryItem(name: "media", value: "music"),
+                            URLQueryItem(name: "entity", value: "song"),
+                            URLQueryItem(name: "limit", value: "5")]
+        guard let url = comps.url,
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              let resp = try? JSONDecoder().decode(CatalogResponse.self, from: data),
+              let match = resp.results.first else { return }
+        if a.artworkURLString == nil { a.artworkURLString = match.artworkLarge }
+        if a.album == nil { a.album = match.collectionName }
+        if a.genre == nil { a.genre = match.primaryGenreName }
+        if a.year == nil, let rel = match.releaseDate { a.year = String(rel.prefix(4)) }
+        if a.artist == "Unknown Artist" { a.artist = match.artistName }
+    }
+
+    static func analyze(_ raw: String) async throws -> LinkAnalysis {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed), let host = url.host?.lowercased() else {
+            throw URLError(.badURL)
+        }
+        let ext = url.pathExtension.lowercased()
+
+        // 1) Direct audio file link — downloadable as-is.
+        if audioExts.contains(ext) {
+            let base = url.deletingPathExtension().lastPathComponent
+            let parts = splitArtistTitle(base)
+            var a = LinkAnalysis(title: parts.title,
+                                 artist: parts.artist ?? "Unknown Artist",
+                                 downloadURLString: trimmed,
+                                 sourceFormat: ext,
+                                 sourceName: "Direct \(ext.uppercased()) link")
+            var req = URLRequest(url: url); req.httpMethod = "HEAD"; req.timeoutInterval = 15
+            if let (_, resp) = try? await URLSession.shared.data(for: req),
+               resp.expectedContentLength > 0 {
+                a.fileSize = resp.expectedContentLength
+            }
+            await enrich(&a)
+            return a
+        }
+
+        // 2) YouTube — metadata + real thumbnail; downloading is not
+        //    permitted by the platform, so offer in-app playback instead.
+        if host.contains("youtube.") || host == "youtu.be" || host.contains("music.youtube") {
+            var vid: String? = nil
+            if host == "youtu.be" { vid = url.pathComponents.dropFirst().first }
+            if vid == nil {
+                vid = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                    .queryItems?.first(where: { $0.name == "v" })?.value
+            }
+            if vid == nil, url.path.contains("/shorts/") {
+                vid = url.pathComponents.last
+            }
+            var title = "YouTube song"; var artist = "Unknown Artist"
+            var thumb: String? = vid.map { "https://i.ytimg.com/vi/\($0)/hqdefault.jpg" }
+            if let vid,
+               let oe = URL(string: "https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=\(vid)&format=json"),
+               let (data, _) = try? await URLSession.shared.data(from: oe),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                if let t = obj["title"] as? String {
+                    let parts = splitArtistTitle(t)
+                    title = parts.title
+                    if let ar = parts.artist { artist = ar }
+                }
+                if artist == "Unknown Artist", let au = obj["author_name"] as? String {
+                    artist = au.replacingOccurrences(of: " - Topic", with: "")
+                }
+                if let th = obj["thumbnail_url"] as? String { thumb = th }
+            }
+            var a = LinkAnalysis(title: title, artist: artist,
+                                 artworkURLString: thumb,
+                                 sourceName: "YouTube", youtubeID: vid,
+                                 note: "YouTube does not allow downloading its songs. Tap Play to listen right here in Melodia, or paste a direct MP3/M4A link to download.")
+            await enrich(&a)
+            if thumb != nil && a.artworkURLString == nil { a.artworkURLString = thumb }
+            return a
+        }
+
+        // 3) Spotify / Apple Music — real cover + metadata, no download.
+        if host.contains("spotify.") || host.contains("music.apple.") {
+            var title = "Song"; var artist = "Unknown Artist"; var thumb: String? = nil
+            let oeURL = host.contains("spotify.")
+                ? "https://open.spotify.com/oembed?url=\(trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? trimmed)"
+                : nil
+            if let oeURL, let oe = URL(string: oeURL),
+               let (data, _) = try? await URLSession.shared.data(from: oe),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                if let t = obj["title"] as? String { title = cleanName(t) }
+                thumb = obj["thumbnail_url"] as? String
+            }
+            var a = LinkAnalysis(title: title, artist: artist, artworkURLString: thumb,
+                                 sourceName: host.contains("spotify.") ? "Spotify" : "Apple Music",
+                                 note: "This platform does not allow downloading. Search the song in Melodia to play it, or paste a direct MP3/M4A link to download.")
+            await enrich(&a)
+            return a
+        }
+
+        // 4) Audius — free platform; downloadable when the artist allows it.
+        if host.contains("audius.") {
+            var comps = URLComponents(string: "https://discoveryprovider.audius.co/v1/resolve")!
+            comps.queryItems = [URLQueryItem(name: "url", value: trimmed),
+                                URLQueryItem(name: "app_name", value: "Melodia")]
+            if let api = comps.url,
+               let (data, _) = try? await URLSession.shared.data(from: api),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let d = obj["data"] as? [String: Any],
+               let tid = d["id"] as? String {
+                let title = d["title"] as? String ?? "Audius song"
+                let user = (d["user"] as? [String: Any])?["name"] as? String ?? "Unknown Artist"
+                let art = (d["artwork"] as? [String: Any])?["480x480"] as? String
+                let downloadable = (d["is_downloadable"] as? Bool) ?? false
+                var a = LinkAnalysis(
+                    title: title, artist: user, artworkURLString: art,
+                    downloadURLString: downloadable
+                        ? "https://discoveryprovider.audius.co/v1/tracks/\(tid)/download?app_name=Melodia"
+                        : nil,
+                    sourceFormat: "mp3", sourceName: "Audius",
+                    note: downloadable ? nil
+                        : "The artist did not enable downloads for this Audius song. You can still play it from Search → Free Full.")
+                await enrich(&a)
+                if art != nil { a.artworkURLString = art }
+                return a
+            }
+            throw URLError(.badServerResponse)
+        }
+
+        // 5) Any other page: OpenGraph title/cover + a direct audio link
+        //    embedded in the page, when the site itself offers one.
+        var req = URLRequest(url: url); req.timeoutInterval = 20
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
+                     forHTTPHeaderField: "User-Agent")
+        let (data, response) = try await URLSession.shared.data(for: req)
+        let mime = response.mimeType ?? ""
+        if mime.hasPrefix("audio/") {
+            let base = url.lastPathComponent.isEmpty ? "Song" : url.lastPathComponent
+            let parts = splitArtistTitle((base as NSString).deletingPathExtension)
+            var a = LinkAnalysis(title: parts.title, artist: parts.artist ?? "Unknown Artist",
+                                 downloadURLString: trimmed,
+                                 sourceFormat: mime.contains("mp4") ? "m4a" : "mp3",
+                                 sourceName: "Direct audio link")
+            await enrich(&a)
+            return a
+        }
+        let html = String(data: data, encoding: .utf8) ?? ""
+        func meta(_ property: String) -> String? {
+            let pattern = "<meta[^>]+(?:property|name)=\"\(property)\"[^>]+content=\"([^\"]+)\""
+            guard let re = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive),
+                  let m = re.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
+                  let r = Range(m.range(at: 1), in: html) else { return nil }
+            return String(html[r])
+        }
+        let pageTitle = meta("og:title") ?? "Song"
+        let parts = splitArtistTitle(pageTitle)
+        var audioLink: String? = nil
+        let audioPattern = "https?://[^\"'\\s<>]+\\.(?:mp3|m4a|aac|wav|flac|ogg)(?:\\?[^\"'\\s<>]*)?"
+        if let re = try? NSRegularExpression(pattern: audioPattern, options: .caseInsensitive),
+           let m = re.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
+           let r = Range(m.range, in: html) {
+            audioLink = String(html[r])
+        }
+        var a = LinkAnalysis(
+            title: parts.title, artist: parts.artist ?? "Unknown Artist",
+            artworkURLString: meta("og:image"),
+            downloadURLString: audioLink,
+            sourceFormat: audioLink.flatMap { URL(string: $0)?.pathExtension.lowercased() } ?? "mp3",
+            sourceName: host,
+            note: audioLink == nil
+                ? "No downloadable audio file was offered by this page. Paste a direct MP3/M4A link, or an Audius link with downloads enabled."
+                : nil)
+        await enrich(&a)
+        return a
+    }
+}
+
+struct DownloadView: View {
+    @EnvironmentObject var store: MusicStore
+    @EnvironmentObject var player: Player
+    @State private var link = ""
+    @State private var analyzing = false
+    @State private var analysis: LinkAnalysis? = nil
+    @State private var editTitle = ""
+    @State private var editArtist = ""
+    @State private var format = "Original"
+    @State private var quality = "High"
+    @State private var errorText: String? = nil
+    @State private var recentLinks: [String] = UserDefaults.standard.stringArray(forKey: "melodia.recentLinks") ?? []
+
+    var activeDownloads: [Track] {
+        store.tracks.filter { store.downloadProgress[$0.id] != nil }
+    }
+    var completedDownloads: [Track] {
+        store.songsNewestFirst.filter { $0.localFileName != nil }
+    }
+    var totalSize: Int64 { completedDownloads.compactMap { $0.fileSize }.reduce(0, +) }
+
+    func fmtSize(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    // Paste a link
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Paste a song link")
+                            .font(.headline)
+                        HStack(spacing: 8) {
+                            TextField("MP3 / M4A / Audius link…", text: $link)
+                                .textFieldStyle(.roundedBorder)
+                                .autocapitalization(.none)
+                                .disableAutocorrection(true)
+                                .keyboardType(.URL)
+                            Button {
+                                if let pasted = UIPasteboard.general.string {
+                                    link = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    Task { await analyze() }
+                                }
+                            } label: {
+                                Label("Paste", systemImage: "doc.on.clipboard")
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                        Button {
+                            Task { await analyze() }
+                        } label: {
+                            HStack {
+                                if analyzing { ProgressView() }
+                                Text(analyzing ? "Analyzing…" : "Analyze link")
+                                    .fontWeight(.semibold)
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(Color(red: 0.98, green: 0.18, blue: 0.28))
+                        .disabled(link.trimmingCharacters(in: .whitespaces).isEmpty || analyzing)
+                        Text("Direct MP3/M4A links and Audius songs with downloads enabled save into Songs with their real cover, ready offline. YouTube, Spotify and Apple Music links show the song and cover, but those platforms do not allow downloading.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    .padding(16).liquidGlass(radius: 22)
+
+                    if let errorText {
+                        Label(errorText, systemImage: "exclamationmark.triangle.fill")
+                            .font(.subheadline).foregroundStyle(.orange)
+                            .padding(14).liquidGlass(radius: 18)
+                    }
+
+                    if let a = analysis { analysisCard(a) }
+
+                    if !recentLinks.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Recent links").font(.headline)
+                            ForEach(recentLinks, id: \.self) { r in
+                                Button {
+                                    link = r
+                                    Task { await analyze() }
+                                } label: {
+                                    HStack {
+                                        Image(systemName: "link").foregroundStyle(.pink)
+                                        Text(r).font(.caption).lineLimit(1)
+                                            .foregroundStyle(.primary)
+                                        Spacer()
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(16).liquidGlass(radius: 22)
+                    }
+
+                    if !activeDownloads.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Downloading").font(.headline)
+                            ForEach(activeDownloads) { t in
+                                HStack(spacing: 12) {
+                                    Artwork(track: t, size: 44)
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(t.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                                        ProgressView(value: store.downloadProgress[t.id] ?? 0)
+                                    }
+                                    Text("\(Int((store.downloadProgress[t.id] ?? 0) * 100))%")
+                                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .padding(16).liquidGlass(radius: 22)
+                    }
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("Downloaded songs").font(.headline)
+                            Spacer()
+                            Text("\(completedDownloads.count) • \(fmtSize(totalSize))")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        if completedDownloads.isEmpty {
+                            Text("Songs you download appear here and in Songs, and play without internet.")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        } else {
+                            ForEach(completedDownloads) { t in
+                                TrackRow(track: t, queue: completedDownloads)
+                            }
+                        }
+                    }
+                    .padding(16).liquidGlass(radius: 22)
+                }
+                .padding(16)
+                .padding(.bottom, 90)
+            }
+            .navigationTitle("Download")
+        }
+    }
+
+    @ViewBuilder func analysisCard(_ a: LinkAnalysis) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 14) {
+                AsyncImage(url: a.artworkURLString.flatMap(URL.init)) { img in
+                    img.resizable().scaledToFill()
+                } placeholder: {
+                    LinearGradient(colors: [.pink, .purple],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                        .overlay(Image(systemName: "music.note").foregroundStyle(.white))
+                }
+                .frame(width: 84, height: 84)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(a.title).font(.headline).lineLimit(2)
+                    Text(a.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                    if let album = a.album {
+                        Text(album).font(.caption).foregroundStyle(.tertiary).lineLimit(1)
+                    }
+                    HStack(spacing: 6) {
+                        Text(a.sourceName)
+                            .font(.caption2.weight(.bold))
+                            .padding(.horizontal, 7).padding(.vertical, 3)
+                            .background(Capsule().fill(Color.pink.opacity(0.16)))
+                            .foregroundStyle(.pink)
+                        if let size = a.fileSize {
+                            Text(fmtSize(size)).font(.caption2).foregroundStyle(.secondary)
+                        }
+                        if a.downloadURLString != nil {
+                            Text(a.sourceFormat.uppercased())
+                                .font(.caption2.weight(.bold)).foregroundStyle(.green)
+                        }
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+
+            if let note = a.note {
+                Text(note).font(.caption).foregroundStyle(.secondary)
+            }
+
+            if a.downloadURLString != nil {
+                TextField("Title", text: $editTitle).textFieldStyle(.roundedBorder)
+                TextField("Artist", text: $editArtist).textFieldStyle(.roundedBorder)
+                HStack {
+                    Picker("Format", selection: $format) {
+                        Text("Original (\(a.sourceFormat.uppercased()))").tag("Original")
+                        if a.sourceFormat != "m4a" { Text("M4A").tag("M4A") }
+                    }
+                    .pickerStyle(.segmented)
+                }
+                if format == "M4A" {
+                    Picker("Quality", selection: $quality) {
+                        Text("Standard").tag("Standard")
+                        Text("High").tag("High")
+                        Text("Best").tag("Best")
+                    }
+                    .pickerStyle(.segmented)
+                }
+                Button {
+                    startDownload(a)
+                } label: {
+                    Label("Download to Songs", systemImage: "arrow.down.circle.fill")
+                        .fontWeight(.semibold).frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Color(red: 0.98, green: 0.18, blue: 0.28))
+            } else if let vid = a.youtubeID {
+                Button {
+                    let t = Track(title: a.title, artist: a.artist,
+                                  urlString: "https://www.youtube.com/watch?v=\(vid)",
+                                  hue: Double(abs(a.title.hashValue) % 100) / 100.0,
+                                  album: a.album, artworkURLString: a.artworkURLString,
+                                  youtubeID: vid, genre: a.genre, year: a.year)
+                    player.play(t, queue: [t])
+                } label: {
+                    Label("Play in Melodia", systemImage: "play.circle.fill")
+                        .fontWeight(.semibold).frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Color(red: 0.98, green: 0.18, blue: 0.28))
+            }
+        }
+        .padding(16).liquidGlass(radius: 22)
+    }
+
+    func analyze() async {
+        let raw = link.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return }
+        analyzing = true
+        errorText = nil
+        defer { analyzing = false }
+        do {
+            let a = try await LinkAnalyzer.analyze(raw)
+            analysis = a
+            editTitle = a.title
+            editArtist = a.artist
+            format = "Original"
+            recentLinks.removeAll { $0 == raw }
+            recentLinks.insert(raw, at: 0)
+            recentLinks = Array(recentLinks.prefix(6))
+            UserDefaults.standard.set(recentLinks, forKey: "melodia.recentLinks")
+        } catch {
+            analysis = nil
+            errorText = "Could not analyze this link. Check it and your connection, then try again."
+        }
+    }
+
+    func startDownload(_ a: LinkAnalysis) {
+        guard let dl = a.downloadURLString else { return }
+        let title = editTitle.trimmingCharacters(in: .whitespaces).isEmpty ? a.title : editTitle
+        let artist = editArtist.trimmingCharacters(in: .whitespaces).isEmpty ? a.artist : editArtist
+        let track = Track(title: title, artist: artist, urlString: dl,
+                          hue: Double(abs(title.hashValue) % 100) / 100.0,
+                          album: a.album, artworkURLString: a.artworkURLString,
+                          genre: a.genre, year: a.year, addedAt: Date())
+        store.downloadLinkTrack(track, format: format, quality: quality)
+        analysis = nil
+        link = ""
     }
 }
 
