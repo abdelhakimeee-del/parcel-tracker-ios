@@ -1423,23 +1423,23 @@ struct BigCard: View {
     @EnvironmentObject var player: Player
     let track: Track
     var queue: [Track]
-    @State private var pressed = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Artwork(track: track, size: 168,
-                    playing: player.current?.id == track.id && player.isPlaying)
-            Text(track.title).font(.headline).lineLimit(1)
-            Text(track.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+        Button { player.play(track, queue: queue) } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                Artwork(track: track, size: 152,
+                        playing: player.current?.id == track.id && player.isPlaying)
+                    .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                Text(track.title).font(.headline).lineLimit(1)
+                    .foregroundStyle(.primary)
+                Text(track.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+            }
+            .frame(width: 152, alignment: .leading)
+            .padding(10)
+            .liquidGlass(radius: 34)
+            .contentShape(RoundedRectangle(cornerRadius: 34, style: .continuous))
         }
-        .frame(width: 168)
-        .scaleEffect(pressed ? 0.94 : 1.0)
-        .animation(.spring(response: 0.35, dampingFraction: 0.6), value: pressed)
-        .contentShape(Rectangle())
-        .onTapGesture { player.play(track, queue: queue) }
-        .simultaneousGesture(DragGesture(minimumDistance: 0)
-            .onChanged { _ in pressed = true }
-            .onEnded { _ in pressed = false })
+        .buttonStyle(.plain)
     }
 }
 
@@ -1457,9 +1457,37 @@ struct HomeView: View {
     @State private var albums: [CatalogSong] = []
     @State private var artistCovers: [String: String] = [:]
     @State private var showSettings = false
+    @State private var dynamicMixes: [(String, String, [Track])] = []
 
     let favouriteArtists = ["Flenn", "Didine Canon 16", "Cheb Hasni", "Cheb Momo",
                             "SDM", "Werenoi", "TIF", "Central Cee", "Soolking", "Djam"]
+
+    /// Taste profile from actual listening: most-played artists first,
+    /// then favorites/recents/library. Card names and covers follow it.
+    var tasteArtists: [String] {
+        var score: [String: Int] = [:]
+        for t in store.tracks {
+            let plays = store.playCounts[t.id.uuidString] ?? 0
+            if plays > 0 { score[t.artist, default: 0] += plays * 3 }
+            if store.favorites.contains(t.id) { score[t.artist, default: 0] += 4 }
+        }
+        for (i, t) in store.recentTracks.enumerated() {
+            score[t.artist, default: 0] += max(1, 10 - i)
+        }
+        let ranked = score.sorted { $0.value > $1.value }.map { $0.key }
+            .filter { $0 != "Unknown Artist" && !$0.isEmpty }
+        return ranked.isEmpty ? favouriteArtists : ranked + favouriteArtists.filter { !ranked.contains($0) }
+    }
+
+    var tasteGenre: String? {
+        var score: [String: Int] = [:]
+        for t in store.tracks {
+            if let g = t.genre, !g.isEmpty {
+                score[g, default: 0] += 1 + (store.playCounts[t.id.uuidString] ?? 0)
+            }
+        }
+        return score.max(by: { $0.value < $1.value })?.key
+    }
 
     var body: some View {
         NavigationStack {
@@ -1475,8 +1503,9 @@ struct HomeView: View {
                                     Text(c)
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(chip == c ? .black : .primary)
-                                        .padding(.horizontal, 16).padding(.vertical, 8)
-                                        .background(Capsule().fill(chip == c ? Color.white : Color.primary.opacity(0.10)))
+                                        .padding(.horizontal, 18).padding(.vertical, 10)
+                                        .background(Capsule().fill(chip == c ? Color.white : Color.clear))
+                                        .liquidGlass(radius: 999)
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -1522,28 +1551,39 @@ struct HomeView: View {
     // MARK: Sections
 
     var shortcutGrid: some View {
+        let top = tasteArtists.first ?? "Flenn"
+        let second = tasteArtists.dropFirst().first ?? "SDM"
+        let fallback = trending.isEmpty ? recommended : trending
         let items: [(String, String, [Track])] = [
-            ("Recently Played", "clock.arrow.circlepath", store.recentTracks),
-            ("Favorites", "heart.fill", store.favoriteTracks),
-            ("Downloaded", "arrow.down.circle.fill", store.songsNewestFirst.filter { $0.localFileName != nil }),
-            ("Rap FR / DZ", "flame.fill", rapFR),
-            ("Raï Classics", "music.mic", rai),
-            ("Trending", "chart.line.uptrend.xyaxis", trending),
+            (store.recentTracks.isEmpty ? "\(top) Mix" : "Jump Back In",
+             "clock.arrow.circlepath",
+             store.recentTracks.isEmpty ? fallback : store.recentTracks),
+            (store.favoriteTracks.isEmpty ? "Because You Like \(top)" : "Your Favorites",
+             "heart.fill",
+             store.favoriteTracks.isEmpty ? recommended : store.favoriteTracks),
+            ("\(top) Radio", "dot.radiowaves.left.and.right",
+             dynamicMixes.first(where: { $0.0.contains(top) })?.2 ?? rapFR),
+            ("\(second) & More", "flame.fill",
+             dynamicMixes.dropFirst().first?.2 ?? rai),
+            (tasteGenre.map { "\($0) Mix" } ?? "Trending For You",
+             "chart.line.uptrend.xyaxis", trending),
+            ("Made For You", "sparkles", recommended),
         ]
         return LazyVGrid(columns: [GridItem(.flexible(), spacing: 10),
                                    GridItem(.flexible(), spacing: 10)], spacing: 10) {
             ForEach(items, id: \.0) { name, icon, tracks in
                 Button {
-                    if let first = tracks.first { player.play(first, queue: tracks) }
+                    let playable = tracks.isEmpty ? fallback : tracks
+                    if let first = playable.first { player.play(first, queue: playable) }
                 } label: {
                     HStack(spacing: 10) {
-                        if let first = tracks.first {
-                            Artwork(track: first, size: 44)
-                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        if let first = (tracks.isEmpty ? fallback : tracks).first {
+                            Artwork(track: first, size: 46)
+                                .clipShape(Circle())
                         } else {
                             Image(systemName: icon)
                                 .font(.title3).foregroundStyle(.pink)
-                                .frame(width: 44, height: 44)
+                                .frame(width: 46, height: 46)
                         }
                         Text(name)
                             .font(.system(size: 13, weight: .semibold))
@@ -1551,9 +1591,13 @@ struct HomeView: View {
                             .lineLimit(2)
                             .multilineTextAlignment(.leading)
                         Spacer(minLength: 0)
+                        Image(systemName: "play.circle.fill")
+                            .foregroundStyle(.pink)
                     }
-                    .padding(8)
-                    .liquidGlass(radius: 16)
+                    .padding(.horizontal, 10).padding(.vertical, 8)
+                    .frame(minHeight: 62)
+                    .liquidGlass(radius: 999)
+                    .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
             }
@@ -1576,16 +1620,22 @@ struct HomeView: View {
 
     @ViewBuilder var popularRadio: some View {
         VStack(alignment: .leading, spacing: 12) {
-            sectionTitle("Popular radio")
-            if rapFR.isEmpty && rai.isEmpty {
+            sectionTitle("Made for you")
+            if dynamicMixes.isEmpty && rapFR.isEmpty && rai.isEmpty {
                 loadingRow
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 16) {
-                        radioCard(name: "Raï Radio", subtitle: "Cheb Hasni, Cheb Momo…", tracks: rai)
-                        radioCard(name: "Rap DZ Radio", subtitle: "Flenn, Didine Canon 16…", tracks: rapFR)
-                        radioCard(name: "Top Hits Radio", subtitle: "Trending now", tracks: trending)
-                        radioCard(name: "For You Radio", subtitle: "Recommended today", tracks: recommended)
+                        ForEach(dynamicMixes, id: \.0) { name, subtitle, tracks in
+                            radioCard(name: name, subtitle: subtitle, tracks: tracks)
+                        }
+                        if dynamicMixes.isEmpty {
+                            radioCard(name: "\(tasteArtists.first ?? "Flenn") Radio",
+                                      subtitle: tasteArtists.prefix(2).joined(separator: ", "),
+                                      tracks: rapFR)
+                            radioCard(name: tasteGenre.map { "\($0) Radio" } ?? "Top Hits Radio",
+                                      subtitle: "Trending now", tracks: trending)
+                        }
                     }.padding(.horizontal, 2)
                 }
             }
@@ -1594,28 +1644,32 @@ struct HomeView: View {
 
     func radioCard(name: String, subtitle: String, tracks: [Track]) -> some View {
         Button {
-            if let first = tracks.first { player.play(first, queue: tracks) }
+            let playable = tracks.isEmpty ? trending : tracks
+            if let first = playable.first { player.play(first, queue: playable) }
         } label: {
             VStack(alignment: .leading, spacing: 8) {
                 ZStack(alignment: .bottomLeading) {
                     if let first = tracks.first {
-                        Artwork(track: first, size: 150)
+                        Artwork(track: first, size: 142)
                     } else {
                         LinearGradient(colors: [.pink, .purple],
                                        startPoint: .topLeading, endPoint: .bottomTrailing)
-                            .frame(width: 150, height: 150)
+                            .frame(width: 142, height: 142)
                     }
-                    Image(systemName: "dot.radiowaves.left.and.right")
-                        .font(.title3.weight(.bold)).foregroundStyle(.white)
+                    Image(systemName: "play.circle.fill")
+                        .font(.title.weight(.bold)).foregroundStyle(.white)
                         .padding(10)
                         .shadow(color: .black.opacity(0.5), radius: 6)
                 }
-                .frame(width: 150, height: 150)
-                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .frame(width: 142, height: 142)
+                .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
                 Text(name).font(.headline).foregroundStyle(.primary).lineLimit(1)
                 Text(subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
             }
-            .frame(width: 150, alignment: .leading)
+            .frame(width: 142, alignment: .leading)
+            .padding(10)
+            .liquidGlass(radius: 34)
+            .contentShape(RoundedRectangle(cornerRadius: 34, style: .continuous))
         }
         .buttonStyle(.plain)
     }
@@ -1650,15 +1704,18 @@ struct HomeView: View {
                                         LinearGradient(colors: [.pink, .purple],
                                                        startPoint: .topLeading, endPoint: .bottomTrailing)
                                     }
-                                    .frame(width: 150, height: 150)
-                                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                    .frame(width: 142, height: 142)
+                                    .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
                                     .shadow(color: .black.opacity(0.30), radius: 14, y: 8)
                                     Text(song.collectionName ?? song.trackName)
                                         .font(.headline).foregroundStyle(.primary).lineLimit(1)
                                     Text(song.artistName)
                                         .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                                 }
-                                .frame(width: 150, alignment: .leading)
+                                .frame(width: 142, alignment: .leading)
+                                .padding(10)
+                                .liquidGlass(radius: 34)
+                                .contentShape(RoundedRectangle(cornerRadius: 34, style: .continuous))
                             }
                             .buttonStyle(.plain)
                         }
@@ -1687,7 +1744,7 @@ struct HomeView: View {
             sectionTitle("Your favourite artists")
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 18) {
-                    ForEach(favouriteArtists, id: \.self) { artist in
+                    ForEach(Array(tasteArtists.prefix(10)), id: \.self) { artist in
                         Button { playArtist(artist) } label: {
                             VStack(spacing: 8) {
                                 AsyncImage(url: artistCovers[artist].flatMap(URL.init)) { img in
@@ -1799,9 +1856,32 @@ struct HomeView: View {
             recommended = await YouTubeSearch.fetchSafe("Flenn Didine Canon 16 Cheb Hasni recommended official audio", limit: 15)
             if recommended.isEmpty { recommended = await catalogSearch("Didine Canon 16").map { $0.asTrack() } }
         }
-        if albums.isEmpty { albums = await catalogSearch("Flenn Didine Canon 16 SDM") }
+        if dynamicMixes.isEmpty {
+            var mixes: [(String, String, [Track])] = []
+            for artist in tasteArtists.prefix(3) {
+                var tracks = await YouTubeSearch.fetchSafe("\(artist) official audio", limit: 15)
+                if tracks.isEmpty {
+                    tracks = await catalogSearch(artist).map { $0.asTrack() }
+                }
+                if !tracks.isEmpty {
+                    mixes.append(("\(artist) Mix",
+                                  "Because you listen to \(artist)", tracks))
+                }
+            }
+            if let genre = tasteGenre {
+                let tracks = await catalogSearch(genre).map { $0.asTrack() }
+                if !tracks.isEmpty {
+                    mixes.append(("\(genre) Mix", "Your favourite sound", tracks))
+                }
+            }
+            if !recommended.isEmpty {
+                mixes.append(("Daily Mix", "Made from your taste today", recommended))
+            }
+            dynamicMixes = mixes
+        }
+        if albums.isEmpty { albums = await catalogSearch(tasteArtists.prefix(3).joined(separator: " ")) }
         if artistCovers.isEmpty {
-            for artist in favouriteArtists {
+            for artist in tasteArtists.prefix(10) {
                 if let song = await catalogSearch(artist).first,
                    let art = song.artworkLarge {
                     artistCovers[artist] = art
@@ -1877,13 +1957,6 @@ struct PlaylistCoverEditor: View {
     var body: some View {
         Button { showPhotoPicker = true } label: {
             PlaylistCover(playlist: playlist, size: size)
-                .overlay(alignment: .bottomTrailing) {
-                    Image(systemName: "pencil.circle.fill")
-                        .font(.system(size: max(16, size * 0.22)))
-                        .foregroundStyle(.white, Color.pink)
-                        .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
-                        .offset(x: 4, y: 4)
-                }
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Change playlist cover")
