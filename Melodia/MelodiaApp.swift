@@ -1117,6 +1117,20 @@ struct TrackRow: View {
 
     var isCurrent: Bool { player.current?.id == track.id }
 
+    /// Download from the three-dot menu, inside Melodia itself.
+    /// Sources that allow downloading save a real offline file in
+    /// Songs with progress + Downloaded mark; other sources save the
+    /// song to the Library for in-app playback, with a clear notice.
+    func downloadFromMenu() {
+        if track.localFileName == nil && !track.isPreview && track.youtubeID == nil
+            && !track.urlString.isEmpty {
+            store.downloadTrack(track)
+        } else {
+            _ = store.addCatalogTrack(track)
+            player.notice = "Saved to your Library. This source does not allow file downloading, so the song plays inside Melodia; direct MP3/M4A and Free Full songs download for offline."
+        }
+    }
+
     var body: some View {
         // Compact Spotify-style row: small rounded artwork, neat type,
         // small elegant actions, no oversized blocks.
@@ -1170,6 +1184,48 @@ struct TrackRow: View {
                     .animation(.spring(response: 0.3, dampingFraction: 0.45), value: heartPop)
             }
             .buttonStyle(.plain)
+            Menu {
+                Button { player.play(track, queue: queue) } label: {
+                    Label("Play", systemImage: "play.fill")
+                }
+                if track.localFileName != nil {
+                    Label("Downloaded", systemImage: "checkmark.circle.fill")
+                } else if store.downloadProgress[track.id] != nil {
+                    Label("Downloading…", systemImage: "arrow.down.circle")
+                } else {
+                    Button { downloadFromMenu() } label: {
+                        Label("Download", systemImage: "arrow.down.circle.fill")
+                    }
+                }
+                if !store.tracks.contains(where: { $0.id == track.id }) {
+                    Button { store.addCatalogTrack(track) } label: {
+                        Label("Add to Library", systemImage: "plus")
+                    }
+                    ForEach(store.playlists) { pl in
+                        Button {
+                            let saved = store.addCatalogTrack(track)
+                            if let i = store.playlists.firstIndex(where: { $0.id == pl.id }),
+                               !store.playlists[i].trackIDs.contains(saved.id) {
+                                store.playlists[i].trackIDs.insert(saved.id, at: 0); store.save()
+                            }
+                        } label: { Label("Add to \(pl.name)", systemImage: "list.bullet") }
+                    }
+                }
+                Button { showEdit = true } label: { Label("Edit Song", systemImage: "pencil") }
+                Button { store.toggleFavorite(track) } label: { Label("Favorites", systemImage: "heart") }
+                if track.isLocal && !track.urlString.isEmpty {
+                    Button { store.removeDownload(track) } label: {
+                        Label("Remove Download", systemImage: "trash.slash")
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 30, height: 36)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
         }
         .padding(.vertical, 3)
         .sheet(isPresented: $showEdit) { EditTrackView(track: track) }
@@ -1196,7 +1252,7 @@ struct TrackRow: View {
             Button { showEdit = true } label: { Label("Edit Song", systemImage: "pencil") }
             Button { store.toggleFavorite(track) } label: { Label("Favorites", systemImage: "heart") }
             if track.localFileName == nil && !track.isPreview && track.youtubeID == nil && !track.urlString.isEmpty {
-                Button { store.downloadTrack(track) } label: { Label("Download for Offline", systemImage: "arrow.down.circle") }
+                Button { store.downloadTrack(track) } label: { Label("Download", systemImage: "arrow.down.circle.fill") }
             }
             if track.isLocal && !track.urlString.isEmpty {
                 Button { store.removeDownload(track) } label: { Label("Remove Download", systemImage: "trash.slash") }
@@ -2972,6 +3028,27 @@ struct SearchView: View {
                                     }
                                     Spacer()
                                     Image(systemName: "play.circle.fill").foregroundStyle(.pink)
+                                    Menu {
+                                        Button { playSuggestion(song) } label: {
+                                            Label("Play", systemImage: "play.fill")
+                                        }
+                                        Button {
+                                            _ = store.addCatalogTrack(song.asTrack())
+                                            player.notice = "Saved to Songs. Catalog songs play inside Melodia; direct MP3/M4A and Free Full songs download for offline."
+                                        } label: {
+                                            Label("Download", systemImage: "arrow.down.circle.fill")
+                                        }
+                                        Button { store.toggleFavorite(song.asTrack()) } label: {
+                                            Label("Favorites", systemImage: "heart")
+                                        }
+                                    } label: {
+                                        Image(systemName: "ellipsis")
+                                            .font(.system(size: 17, weight: .semibold))
+                                            .foregroundStyle(.secondary)
+                                            .frame(width: 30, height: 36)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
                                 }
                             }
                             .buttonStyle(.plain)
