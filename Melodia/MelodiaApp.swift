@@ -481,6 +481,22 @@ final class MusicStore: ObservableObject {
         } catch { return nil }
     }
 
+    /// Save a playlist cover image picked by tapping the cover frame.
+    func setPlaylistCover(_ data: Data, playlistID: UUID) {
+        guard let img = UIImage(data: data),
+              let jpg = img.jpegData(compressionQuality: 0.85) else { return }
+        let name = "playlist-\(playlistID.uuidString).jpg"
+        do {
+            try jpg.write(to: MusicStore.musicDirectory.appendingPathComponent(name))
+            ArtworkCache.cache.removeObject(forKey: name as NSString)
+            if let i = playlists.firstIndex(where: { $0.id == playlistID }) {
+                playlists[i].coverFileName = name
+                playlists[i].coverArtworkURLString = nil
+                save()
+            }
+        } catch { return }
+    }
+
     func deleteTrack(_ t: Track) {
         if let name = t.localFileName {
             try? FileManager.default.removeItem(
@@ -1354,15 +1370,19 @@ struct HomeView: View {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 16) {
                                 ForEach(store.playlists) { pl in
-                                    NavigationLink { PlaylistDetail(playlistID: pl.id) } label: {
-                                        VStack(alignment: .leading, spacing: 8) {
-                                            PlaylistCover(playlist: pl, size: 150)
-                                            Text(pl.name).font(.headline).lineLimit(1)
-                                                .foregroundStyle(.primary)
-                                            Text("\(pl.trackIDs.count) songs").font(.subheadline).foregroundStyle(.secondary)
-                                        }.frame(width: 150)
-                                    }
-                                    .buttonStyle(.plain)
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        PlaylistCoverEditor(playlist: pl, size: 150)
+                                        NavigationLink { PlaylistDetail(playlistID: pl.id) } label: {
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(pl.name).font(.headline).lineLimit(1)
+                                                    .foregroundStyle(.primary)
+                                                Text("\(pl.trackIDs.count) songs").font(.subheadline).foregroundStyle(.secondary)
+                                            }
+                                            .frame(width: 150, alignment: .leading)
+                                            .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain)
+                                    }.frame(width: 150)
                                 }
                             }.padding(.horizontal, 2)
                         }
@@ -1421,6 +1441,38 @@ struct PlaylistCover: View {
         return LinearGradient(colors: [Color(hue: hue, saturation: 0.8, brightness: 0.95),
                                        Color(hue: (hue + 0.16).truncatingRemainder(dividingBy: 1), saturation: 0.85, brightness: 0.6)],
                               startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
+}
+
+
+/// Tapping the playlist picture frame edits its cover; tapping anywhere
+/// else on the card/row opens the playlist's songs.
+struct PlaylistCoverEditor: View {
+    @EnvironmentObject var store: MusicStore
+    let playlist: Playlist
+    var size: CGFloat = 52
+    @State private var photoItem: PhotosPickerItem? = nil
+    var body: some View {
+        PhotosPicker(selection: $photoItem, matching: .images) {
+            PlaylistCover(playlist: playlist, size: size)
+                .overlay(alignment: .bottomTrailing) {
+                    Image(systemName: "pencil.circle.fill")
+                        .font(.system(size: max(16, size * 0.22)))
+                        .foregroundStyle(.white, Color.pink)
+                        .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
+                        .offset(x: 4, y: 4)
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Change playlist cover")
+        .onChange(of: photoItem) { _, item in
+            guard let item else { return }
+            Task {
+                if let data = try? await item.loadTransferable(type: Data.self) {
+                    await MainActor.run { store.setPlaylistCover(data, playlistID: playlist.id) }
+                }
+            }
+        }
     }
 }
 
@@ -1765,16 +1817,18 @@ struct PlaylistsView: View {
     var body: some View {
             List {
                 ForEach(store.playlists) { pl in
-                    NavigationLink {
-                        PlaylistDetail(playlistID: pl.id)
-                    } label: {
-                        HStack(spacing: 12) {
-                            PlaylistCover(playlist: pl, size: 52)
+                    HStack(spacing: 12) {
+                        PlaylistCoverEditor(playlist: pl, size: 52)
+                        NavigationLink {
+                            PlaylistDetail(playlistID: pl.id)
+                        } label: {
                             VStack(alignment: .leading) {
                                 Text(pl.name).font(.body.weight(.medium))
                                 Text("\(pl.trackIDs.count) songs")
                                     .font(.subheadline).foregroundStyle(.secondary)
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
                         }
                     }
                 }
@@ -1823,7 +1877,7 @@ struct PlaylistDetail: View {
             if let pl = playlist {
                 Section {
                     VStack(spacing: 12) {
-                        PlaylistCover(playlist: pl, size: 190)
+                        PlaylistCoverEditor(playlist: pl, size: 190)
                         Text(pl.name).font(.title2.bold())
                         if let d = pl.details, !d.isEmpty {
                             Text(d).font(.subheadline).foregroundStyle(.secondary)
