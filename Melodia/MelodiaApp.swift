@@ -939,11 +939,93 @@ struct MelodiaApp: App {
     }
 }
 
+
+// MARK: - Cinematic splash (tap to skip)
+
+struct SplashView: View {
+    var onFinish: () -> Void
+    @State private var appeared = false
+    @State private var leaving = false
+    @State private var finished = false
+
+    func finish() {
+        guard !finished else { return }
+        finished = true
+        withAnimation(.easeInOut(duration: 0.55)) { leaving = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { onFinish() }
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            // Living colour wash behind the logo.
+            RadialGradient(colors: [Color.pink.opacity(0.45), Color.purple.opacity(0.25), .clear],
+                           center: .center, startRadius: 10, endRadius: 340)
+                .ignoresSafeArea()
+                .scaleEffect(appeared ? 1.15 : 0.7)
+                .opacity(appeared ? 1 : 0)
+
+            VStack(spacing: 26) {
+                // Glowing waveform mark, like the chosen app icon.
+                TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { ctx in
+                    let t = ctx.date.timeIntervalSinceReferenceDate
+                    HStack(alignment: .center, spacing: 7) {
+                        ForEach(0..<13, id: \.self) { i in
+                            let center = 1.0 - abs(Double(i) - 6.0) / 7.0
+                            let wave = 0.35 + 0.65 * abs(sin(t * 3.4 + Double(i) * 0.55))
+                            let h = 18.0 + 92.0 * center * wave
+                            Capsule()
+                                .fill(LinearGradient(
+                                    colors: [Color(red: 1.0, green: 0.25, blue: 0.45),
+                                             Color(red: 0.62, green: 0.25, blue: 1.0)],
+                                    startPoint: .top, endPoint: .bottom))
+                                .frame(width: 9, height: appeared ? h : 8)
+                                .shadow(color: .pink.opacity(0.85), radius: 12)
+                        }
+                    }
+                    .frame(height: 120)
+                }
+                .scaleEffect(appeared ? 1 : 0.6)
+                .opacity(appeared ? 1 : 0)
+
+                // Letter-by-letter wordmark.
+                HStack(spacing: 1) {
+                    ForEach(Array("Melodia".enumerated()), id: \.offset) { idx, ch in
+                        Text(String(ch))
+                            .font(.system(size: 46, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white)
+                            .opacity(appeared ? 1 : 0)
+                            .offset(y: appeared ? 0 : 26)
+                            .animation(.spring(response: 0.55, dampingFraction: 0.72)
+                                .delay(0.25 + Double(idx) * 0.07), value: appeared)
+                    }
+                }
+                Text("Your music, beautifully")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.65))
+                    .opacity(appeared ? 1 : 0)
+                    .offset(y: appeared ? 0 : 12)
+                    .animation(.easeOut(duration: 0.6).delay(0.85), value: appeared)
+            }
+            .scaleEffect(leaving ? 1.18 : 1)
+            .opacity(leaving ? 0 : 1)
+            .blur(radius: leaving ? 10 : 0)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { finish() }
+        .onAppear {
+            withAnimation(.spring(response: 0.85, dampingFraction: 0.78)) { appeared = true }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.3) { finish() }
+        }
+    }
+}
+
 struct RootView: View {
     @EnvironmentObject var store: MusicStore
     @EnvironmentObject var player: Player
     @State private var tab = 0
     @State private var showPlayer = false
+    @State private var showSplash = true
     @Namespace private var artworkNS
 
     var body: some View {
@@ -980,6 +1062,15 @@ struct RootView: View {
                     .onTapGesture {
                         withAnimation(.spring(response: 0.55, dampingFraction: 0.82)) { showPlayer = true }
                     }
+            }
+        }
+        .overlay {
+            if showSplash {
+                SplashView {
+                    withAnimation(.easeInOut(duration: 0.45)) { showSplash = false }
+                }
+                .transition(.opacity)
+                .zIndex(10)
             }
         }
         .fullScreenCover(isPresented: $showPlayer) {
