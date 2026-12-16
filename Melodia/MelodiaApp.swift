@@ -2343,6 +2343,10 @@ struct SearchView: View {
                 .padding(.horizontal, 20)
                 .padding(.bottom, 8)
 
+                if !query.trimmingCharacters(in: .whitespaces).isEmpty && scope == 0 {
+                    suggestionsView
+                }
+
                 if scope == 3 {
                     TrackList(tracks: libraryResults)
                 } else if scope == 0 {
@@ -2357,8 +2361,79 @@ struct SearchView: View {
             }
             .navigationTitle("Search")
             .searchable(text: $query, prompt: "Songs, artists, albums")
-            .task(id: query) { await searchCatalog(); await searchYouTube(); await searchAudius() }
+            .task(id: query) {
+                // Live autocomplete: catalog first (fast, with covers),
+                // then full-song sources in parallel. Changing the text
+                // cancels this task, so stale requests never land.
+                await searchCatalog()
+                if Task.isCancelled { return }
+                async let yt: Void = searchYouTube()
+                async let au: Void = searchAudius()
+                _ = await (yt, au)
+            }
             .animation(.spring(response: 0.4, dampingFraction: 0.85), value: catalog.count)
+        }
+    }
+
+    /// Spotify-style live suggestions as the user types: real songs with
+    /// covers and artists. Tapping one plays the full song inside Melodia.
+    @ViewBuilder var suggestionsView: some View {
+        if !catalog.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Suggestions")
+                    .font(.caption.weight(.bold)).foregroundStyle(.secondary)
+                    .padding(.horizontal, 20)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(catalog.prefix(10)) { song in
+                            Button { playSuggestion(song) } label: {
+                                HStack(spacing: 9) {
+                                    AsyncImage(url: song.artworkUrl100.flatMap(URL.init)) { img in
+                                        img.resizable().scaledToFill()
+                                    } placeholder: {
+                                        LinearGradient(colors: [.pink, .purple],
+                                                       startPoint: .topLeading, endPoint: .bottomTrailing)
+                                    }
+                                    .frame(width: 38, height: 38)
+                                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(song.trackName)
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundStyle(.primary).lineLimit(1)
+                                        Text(song.artistName)
+                                            .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                                    }
+                                    Image(systemName: "play.circle.fill")
+                                        .foregroundStyle(.pink)
+                                }
+                                .padding(.horizontal, 10).padding(.vertical, 7)
+                                .liquidGlass(radius: 999)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                }
+            }
+            .padding(.bottom, 8)
+            .transition(.opacity.combined(with: .move(edge: .top)))
+        }
+    }
+
+    /// Play the full song for a suggestion, inside Melodia itself.
+    func playSuggestion(_ song: CatalogSong) {
+        Task {
+            let hints = [(title: song.trackName, artist: song.artistName, artwork: song.artworkLarge)]
+            if let results = try? await YouTubeSearch.smart(
+                term: "\(song.artistName) \(song.trackName)", hints: hints),
+               let first = results.first {
+                await MainActor.run { player.play(first, queue: results) }
+            } else {
+                await MainActor.run {
+                    query = "\(song.artistName) \(song.trackName)"
+                    scope = 0
+                }
+            }
         }
     }
 
@@ -2535,7 +2610,7 @@ struct SearchView: View {
     func searchCatalog() async {
         let term = query.trimmingCharacters(in: .whitespaces)
         guard !term.isEmpty else { catalog = []; return }
-        try? await Task.sleep(nanoseconds: 350_000_000)
+        try? await Task.sleep(nanoseconds: 180_000_000)
         if Task.isCancelled { return }
         searching = true
         defer { searching = false }
