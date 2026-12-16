@@ -887,15 +887,10 @@ struct Artwork: View {
                 .foregroundStyle(.white.opacity(0.92))
                 .shadow(color: .black.opacity(0.25), radius: 4, y: 2)
             }
-            LinearGradient(colors: [.white.opacity(0.28), .clear],
-                           startPoint: .top, endPoint: .center)
         }
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: size * 0.18, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: size * 0.18, style: .continuous)
-            .stroke(.white.opacity(0.35), lineWidth: 0.8))
-        .shadow(color: Color(hue: track.hue, saturation: 0.7, brightness: 0.7).opacity(0.45),
-                radius: playing ? 16 : 6, y: 5)
+        .shadow(color: .black.opacity(0.38), radius: playing ? 22 : 10, y: 10)
         .scaleEffect(playing && pulse ? 1.035 : 1.0)
         .animation(playing ? .easeInOut(duration: 0.9).repeatForever(autoreverses: true) : .default,
                    value: pulse)
@@ -3268,6 +3263,46 @@ struct FullPlayer: View {
     @State private var appeared = false
     @State private var fetchedLyrics: String? = nil
     @State private var lyricsLoading = false
+    @State private var bgTop: Color = .black
+    @State private var bgBottom: Color = .black
+
+    /// Average colour of the real cover -> harmonious background.
+    func extractCoverColors() async {
+        guard let t = player.current else { return }
+        var image: UIImage? = nil
+        if let name = t.artworkFileName {
+            image = ArtworkCache.image(named: name)
+        }
+        if image == nil, let urlStr = t.artworkURLString, let url = URL(string: urlStr),
+           let (data, _) = try? await URLSession.shared.data(from: url) {
+            image = UIImage(data: data)
+        }
+        guard let image, player.current?.id == t.id else {
+            // No cover: fall back to the track's own hue family.
+            bgTop = Color(hue: t.hue, saturation: 0.55, brightness: 0.40)
+            bgBottom = Color(hue: t.hue, saturation: 0.65, brightness: 0.20)
+            return
+        }
+        // Downscale to 1x1 to get the average colour, and sample a
+        // second point for a gentle two-tone wash.
+        func averageColor(of img: UIImage) -> (r: Double, g: Double, b: Double)? {
+            let size = CGSize(width: 1, height: 1)
+            let renderer = UIGraphicsImageRenderer(size: size)
+            let tiny = renderer.image { _ in img.draw(in: CGRect(origin: .zero, size: size)) }
+            guard let cg = tiny.cgImage,
+                  let data = cg.dataProvider?.data,
+                  let bytes = CFDataGetBytePtr(data) else { return nil }
+            return (Double(bytes[0]) / 255, Double(bytes[1]) / 255, Double(bytes[2]) / 255)
+        }
+        guard let avg = averageColor(of: image) else { return }
+        func shade(_ f: Double) -> Color {
+            Color(red: min(1, avg.r * f), green: min(1, avg.g * f), blue: min(1, avg.b * f))
+        }
+        withAnimation(.easeInOut(duration: 0.8)) {
+            bgTop = shade(0.85)
+            bgBottom = shade(0.42)
+        }
+    }
 
     func fmt(_ s: Double) -> String {
         guard s.isFinite else { return "0:00" }
@@ -3277,21 +3312,16 @@ struct FullPlayer: View {
     var body: some View {
         GeometryReader { geo in
             ZStack {
-                // Elegant artwork-colour wash, darker at the bottom like Apple Music.
-                if let t = player.current {
-                    LinearGradient(
-                        colors: [Color(hue: t.hue, saturation: 0.55, brightness: 0.42),
-                                 Color(hue: (t.hue + 0.14).truncatingRemainder(dividingBy: 1),
-                                       saturation: 0.65, brightness: 0.22),
-                                 Color.black.opacity(0.96)],
-                        startPoint: .top, endPoint: .bottom)
+                // Background extracted from the actual cover colours,
+                // darkening toward the bottom like Apple Music.
+                LinearGradient(colors: [bgTop, bgBottom, Color.black.opacity(0.97)],
+                               startPoint: .top, endPoint: .bottom)
                     .ignoresSafeArea()
-                } else {
-                    Color.black.ignoresSafeArea()
-                }
+                    .animation(.easeInOut(duration: 0.8), value: bgTop)
+                    .animation(.easeInOut(duration: 0.8), value: bgBottom)
 
                 if let t = player.current {
-                    let artSize = min(geo.size.width - 56, geo.size.height * 0.42, 350)
+                    let artSize = min(geo.size.width - 56, geo.size.height * 0.38, 340)
                     VStack(spacing: 0) {
                         Capsule().fill(.white.opacity(0.45)).frame(width: 40, height: 5)
                             .padding(.top, 10).padding(.bottom, 18)
@@ -3325,7 +3355,9 @@ struct FullPlayer: View {
                                     .background(Circle().fill(.white.opacity(0.14)))
                             }
                         }
-                        .padding(.top, 26)
+                        .padding(.top, 24)
+
+                        Spacer(minLength: 22)
 
                         // Progress
                         VStack(spacing: 3) {
@@ -3342,7 +3374,7 @@ struct FullPlayer: View {
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.white.opacity(0.65))
                         }
-                        .padding(.top, 14)
+                        .padding(.top, 6)
 
                         // Main controls: plain, large, centred.
                         HStack(spacing: 0) {
@@ -3386,7 +3418,7 @@ struct FullPlayer: View {
                             }
                         }
                         .foregroundStyle(.white)
-                        .padding(.top, 10)
+                        .padding(.top, 20)
 
                         // Volume
                         HStack(spacing: 12) {
@@ -3396,9 +3428,9 @@ struct FullPlayer: View {
                             Image(systemName: "speaker.wave.3.fill")
                                 .font(.caption).foregroundStyle(.white.opacity(0.6))
                         }
-                        .padding(.top, 16)
+                        .padding(.top, 24)
 
-                        Spacer(minLength: 8)
+                        Spacer(minLength: 20)
 
                         // Bottom actions — every one works: lyrics sheet,
                         // real AirPlay route picker, queue sheet.
@@ -3418,7 +3450,7 @@ struct FullPlayer: View {
                                 showQueue = true
                             }
                         }
-                        .padding(.bottom, 14)
+                        .padding(.bottom, 22)
                     }
                     .padding(.horizontal, 28)
                     .offset(y: dragOffset)
@@ -3439,6 +3471,9 @@ struct FullPlayer: View {
         }
         .onAppear {
             withAnimation(.spring(response: 0.65, dampingFraction: 0.8)) { appeared = true }
+        }
+        .task(id: (player.current?.id.uuidString ?? "") + (player.current?.artworkFileName ?? "") + (player.current?.artworkURLString ?? "")) {
+            await extractCoverColors()
         }
         .sheet(isPresented: $showLyrics) { lyricsSheet }
         .sheet(isPresented: $showQueue) { queueSheet }
