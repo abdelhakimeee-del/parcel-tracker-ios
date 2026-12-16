@@ -1433,118 +1433,387 @@ struct HomeView: View {
     @EnvironmentObject var store: MusicStore
     @EnvironmentObject var player: Player
     @State private var appeared = false
+    @State private var chip = "All"
     @State private var trending: [Track] = []
     @State private var rapFR: [Track] = []
+    @State private var rai: [Track] = []
+    @State private var recommended: [Track] = []
+    @State private var albums: [CatalogSong] = []
+    @State private var artistCovers: [String: String] = [:]
     @State private var showSettings = false
+
+    let favouriteArtists = ["Flenn", "Didine Canon 16", "Cheb Hasni", "Cheb Momo",
+                            "SDM", "Werenoi", "TIF", "Central Cee", "Soolking", "Djam"]
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 26) {
-                    // Listening summary (extra touch)
-                    HStack(spacing: 14) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Listening Summary").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                            Text("\(store.totalPlays) Play").font(.title3.bold())
-                            if let top = store.topTrack {
-                                Text("Most Played: \(top.title)")
-                                    .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                VStack(alignment: .leading, spacing: 24) {
+                    // Top chips, Spotify-style content, Apple Music look.
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 9) {
+                            ForEach(["All", "Music", "Playlists", "Downloaded"], id: \.self) { c in
+                                Button {
+                                    withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) { chip = c }
+                                } label: {
+                                    Text(c)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(chip == c ? .black : .primary)
+                                        .padding(.horizontal, 16).padding(.vertical, 8)
+                                        .background(Capsule().fill(chip == c ? Color.white : Color.primary.opacity(0.10)))
+                                }
+                                .buttonStyle(.plain)
                             }
                         }
-                        Spacer()
-                        Image(systemName: "chart.bar.fill")
-                            .font(.title).foregroundStyle(.pink)
-                    }
-                    .padding(18)
-                    .liquidGlass(radius: 24)
-                    .opacity(appeared ? 1 : 0)
-                    .offset(y: appeared ? 0 : 18)
-
-                    if !store.recentTracks.isEmpty {
-                        sectionTitle("Recently Played")
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 16) {
-                                ForEach(store.recentTracks) { t in
-                                    BigCard(track: t, queue: store.recentTracks)
-                                }
-                            }
-                            .padding(.horizontal, 2)
-                        }
                     }
 
-                    sectionTitle("Trending Now")
-                    if trending.isEmpty {
-                        HStack(spacing: 10) { ProgressView(); Text("Loading songs…").foregroundStyle(.secondary) }
-                    } else {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 16) { ForEach(trending) { t in BigCard(track: t, queue: trending) } }
-                            .padding(.horizontal, 2)
-                        }
+                    if chip == "All" || chip == "Music" {
+                        shortcutGrid
+                        jumpBackIn
+                        popularRadio
+                        recentsSection
+                        albumsSection
+                        recommendedSection
+                        artistsSection
                     }
-
-                    sectionTitle("Rap Français / Algérien")
-                    Text("SDM • Werenoi • TIF • Central Cee")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                    if rapFR.isEmpty {
-                        HStack(spacing: 10) { ProgressView(); Text("Loading…").foregroundStyle(.secondary) }
-                    } else {
-                        ForEach(rapFR.prefix(8)) { t in
-                            TrackRow(track: t, queue: rapFR)
-                            Divider().opacity(0.5)
-                        }
+                    if chip == "All" || chip == "Playlists" {
+                        playlistsSection
                     }
-
-                    if !store.playlists.isEmpty {
-                        sectionTitle("Your Playlists")
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 16) {
-                                ForEach(store.playlists) { pl in
-                                    VStack(alignment: .leading, spacing: 8) {
-                                        PlaylistCoverEditor(playlist: pl, size: 150)
-                                        NavigationLink { PlaylistDetail(playlistID: pl.id) } label: {
-                                            VStack(alignment: .leading, spacing: 2) {
-                                                Text(pl.name).font(.headline).lineLimit(1)
-                                                    .foregroundStyle(.primary)
-                                                Text("\(pl.trackIDs.count) songs").font(.subheadline).foregroundStyle(.secondary)
-                                            }
-                                            .frame(width: 150, alignment: .leading)
-                                            .contentShape(Rectangle())
-                                        }
-                                        .buttonStyle(.plain)
-                                    }.frame(width: 150)
-                                }
-                            }.padding(.horizontal, 2)
-                        }
+                    if chip == "Downloaded" {
+                        downloadedSection
                     }
-
-                    if !store.tracks.isEmpty {
-                        sectionTitle("All Songs")
-                        ForEach(store.songsNewestFirst) { t in
-                            TrackRow(track: t, queue: store.songsNewestFirst)
-                            Divider().opacity(0.5)
-                        }
+                    if chip == "All" {
+                        allSongsSection
                     }
                 }
                 .padding(20)
                 .padding(.bottom, 90)
+                .opacity(appeared ? 1 : 0)
+                .offset(y: appeared ? 0 : 14)
             }
             .navigationTitle("Melodia")
             .toolbar {
                 Button { showSettings = true } label: { Image(systemName: "gearshape.fill") }
             }
             .sheet(isPresented: $showSettings) { SettingsView().environmentObject(player).environmentObject(store) }
-            .task {
-                if trending.isEmpty { trending = await YouTubeSearch.fetchSafe("top songs 2026 official audio", limit: 15) }
-                if rapFR.isEmpty { rapFR = await YouTubeSearch.fetchSafe("SDM Werenoi TIF rap français official audio", limit: 15) }
-            }
+            .task { await loadHome() }
             .onAppear {
                 withAnimation(.spring(response: 0.7, dampingFraction: 0.85)) { appeared = true }
             }
         }
     }
 
+    // MARK: Sections
+
+    var shortcutGrid: some View {
+        let items: [(String, String, [Track])] = [
+            ("Recently Played", "clock.arrow.circlepath", store.recentTracks),
+            ("Favorites", "heart.fill", store.favoriteTracks),
+            ("Downloaded", "arrow.down.circle.fill", store.songsNewestFirst.filter { $0.localFileName != nil }),
+            ("Rap FR / DZ", "flame.fill", rapFR),
+            ("Raï Classics", "music.mic", rai),
+            ("Trending", "chart.line.uptrend.xyaxis", trending),
+        ]
+        return LazyVGrid(columns: [GridItem(.flexible(), spacing: 10),
+                                   GridItem(.flexible(), spacing: 10)], spacing: 10) {
+            ForEach(items, id: \.0) { name, icon, tracks in
+                Button {
+                    if let first = tracks.first { player.play(first, queue: tracks) }
+                } label: {
+                    HStack(spacing: 10) {
+                        if let first = tracks.first {
+                            Artwork(track: first, size: 44)
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        } else {
+                            Image(systemName: icon)
+                                .font(.title3).foregroundStyle(.pink)
+                                .frame(width: 44, height: 44)
+                        }
+                        Text(name)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(8)
+                    .liquidGlass(radius: 16)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    @ViewBuilder var jumpBackIn: some View {
+        let tracks = store.recentTracks.isEmpty ? trending : store.recentTracks
+        if !tracks.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                sectionTitle("Jump back in")
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 16) {
+                        ForEach(tracks.prefix(10)) { t in BigCard(track: t, queue: tracks) }
+                    }.padding(.horizontal, 2)
+                }
+            }
+        } else { loadingRow }
+    }
+
+    @ViewBuilder var popularRadio: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            sectionTitle("Popular radio")
+            if rapFR.isEmpty && rai.isEmpty {
+                loadingRow
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 16) {
+                        radioCard(name: "Raï Radio", subtitle: "Cheb Hasni, Cheb Momo…", tracks: rai)
+                        radioCard(name: "Rap DZ Radio", subtitle: "Flenn, Didine Canon 16…", tracks: rapFR)
+                        radioCard(name: "Top Hits Radio", subtitle: "Trending now", tracks: trending)
+                        radioCard(name: "For You Radio", subtitle: "Recommended today", tracks: recommended)
+                    }.padding(.horizontal, 2)
+                }
+            }
+        }
+    }
+
+    func radioCard(name: String, subtitle: String, tracks: [Track]) -> some View {
+        Button {
+            if let first = tracks.first { player.play(first, queue: tracks) }
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                ZStack(alignment: .bottomLeading) {
+                    if let first = tracks.first {
+                        Artwork(track: first, size: 150)
+                    } else {
+                        LinearGradient(colors: [.pink, .purple],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing)
+                            .frame(width: 150, height: 150)
+                    }
+                    Image(systemName: "dot.radiowaves.left.and.right")
+                        .font(.title3.weight(.bold)).foregroundStyle(.white)
+                        .padding(10)
+                        .shadow(color: .black.opacity(0.5), radius: 6)
+                }
+                .frame(width: 150, height: 150)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                Text(name).font(.headline).foregroundStyle(.primary).lineLimit(1)
+                Text(subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+            }
+            .frame(width: 150, alignment: .leading)
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder var recentsSection: some View {
+        if !store.recentTracks.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                sectionTitle("Recents")
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 16) {
+                        ForEach(store.recentTracks.prefix(10)) { t in
+                            BigCard(track: t, queue: store.recentTracks)
+                        }
+                    }.padding(.horizontal, 2)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder var albumsSection: some View {
+        if !albums.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                sectionTitle("Popular albums and singles")
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 16) {
+                        ForEach(albums.prefix(12)) { song in
+                            Button { playAlbumSong(song) } label: {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    AsyncImage(url: song.artworkLarge.flatMap(URL.init)) { img in
+                                        img.resizable().scaledToFill()
+                                    } placeholder: {
+                                        LinearGradient(colors: [.pink, .purple],
+                                                       startPoint: .topLeading, endPoint: .bottomTrailing)
+                                    }
+                                    .frame(width: 150, height: 150)
+                                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                    .shadow(color: .black.opacity(0.30), radius: 14, y: 8)
+                                    Text(song.collectionName ?? song.trackName)
+                                        .font(.headline).foregroundStyle(.primary).lineLimit(1)
+                                    Text(song.artistName)
+                                        .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                                .frame(width: 150, alignment: .leading)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }.padding(.horizontal, 2)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder var recommendedSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            sectionTitle("Recommended for today")
+            if recommended.isEmpty {
+                loadingRow
+            } else {
+                ForEach(recommended.prefix(6)) { t in
+                    TrackRow(track: t, queue: recommended)
+                    Divider().opacity(0.5)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder var artistsSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            sectionTitle("Your favourite artists")
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 18) {
+                    ForEach(favouriteArtists, id: \.self) { artist in
+                        Button { playArtist(artist) } label: {
+                            VStack(spacing: 8) {
+                                AsyncImage(url: artistCovers[artist].flatMap(URL.init)) { img in
+                                    img.resizable().scaledToFill()
+                                } placeholder: {
+                                    LinearGradient(colors: [.pink, .purple],
+                                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                                        .overlay(Text(String(artist.prefix(1)))
+                                            .font(.title.bold()).foregroundStyle(.white))
+                                }
+                                .frame(width: 104, height: 104)
+                                .clipShape(Circle())
+                                .shadow(color: .black.opacity(0.30), radius: 12, y: 7)
+                                Text(artist)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary).lineLimit(1)
+                                    .frame(width: 104)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }.padding(.horizontal, 2)
+            }
+        }
+    }
+
+    @ViewBuilder var playlistsSection: some View {
+        if !store.playlists.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                sectionTitle("Your Playlists")
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 16) {
+                        ForEach(store.playlists) { pl in
+                            VStack(alignment: .leading, spacing: 8) {
+                                PlaylistCoverEditor(playlist: pl, size: 150)
+                                NavigationLink { PlaylistDetail(playlistID: pl.id) } label: {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(pl.name).font(.headline).lineLimit(1)
+                                            .foregroundStyle(.primary)
+                                        Text("\(pl.trackIDs.count) songs").font(.subheadline).foregroundStyle(.secondary)
+                                    }
+                                    .frame(width: 150, alignment: .leading)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }.frame(width: 150)
+                        }
+                    }.padding(.horizontal, 2)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder var downloadedSection: some View {
+        let dl = store.songsNewestFirst.filter { $0.localFileName != nil }
+        VStack(alignment: .leading, spacing: 12) {
+            sectionTitle("Downloaded")
+            if dl.isEmpty {
+                Text("Download songs from the Download tab and they appear here, ready offline.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            } else {
+                ForEach(dl) { t in
+                    TrackRow(track: t, queue: dl)
+                    Divider().opacity(0.5)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder var allSongsSection: some View {
+        if !store.tracks.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                sectionTitle("All Songs")
+                ForEach(store.songsNewestFirst.prefix(10)) { t in
+                    TrackRow(track: t, queue: store.songsNewestFirst)
+                    Divider().opacity(0.5)
+                }
+            }
+        }
+    }
+
+    var loadingRow: some View {
+        HStack(spacing: 10) { ProgressView(); Text("Loading songs…").foregroundStyle(.secondary) }
+    }
+
     func sectionTitle(_ s: String) -> some View {
         Text(s).font(.title2.bold())
+    }
+
+    // MARK: Loading & playback (everything plays inside Melodia)
+
+    func loadHome() async {
+        async let t = YouTubeSearch.fetchSafe("top songs 2026 official audio", limit: 15)
+        async let r = YouTubeSearch.fetchSafe("Flenn Didine Canon 16 SDM Werenoi rap algérien français official audio", limit: 15)
+        async let raiFetch = YouTubeSearch.fetchSafe("Cheb Hasni Cheb Momo raï algérien official audio", limit: 15)
+        async let rec = YouTubeSearch.fetchSafe("Flenn Didine Canon 16 Cheb Hasni recommended official audio", limit: 15)
+        if trending.isEmpty { trending = await t }
+        if rapFR.isEmpty { rapFR = await r }
+        if rai.isEmpty { rai = await raiFetch }
+        if recommended.isEmpty { recommended = await rec }
+        if albums.isEmpty { albums = await catalogSearch("Flenn Didine Canon 16 SDM") }
+        if artistCovers.isEmpty {
+            for artist in favouriteArtists {
+                if let song = await catalogSearch(artist).first,
+                   let art = song.artworkLarge {
+                    artistCovers[artist] = art
+                }
+            }
+        }
+    }
+
+    func catalogSearch(_ term: String) async -> [CatalogSong] {
+        var comps = URLComponents(string: "https://itunes.apple.com/search")!
+        comps.queryItems = [URLQueryItem(name: "term", value: term),
+                            URLQueryItem(name: "media", value: "music"),
+                            URLQueryItem(name: "entity", value: "song"),
+                            URLQueryItem(name: "limit", value: "15")]
+        guard let url = comps.url,
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              let resp = try? JSONDecoder().decode(CatalogResponse.self, from: data)
+        else { return [] }
+        return resp.results
+    }
+
+    func playAlbumSong(_ song: CatalogSong) {
+        Task {
+            let hints = [(title: song.trackName, artist: song.artistName, artwork: song.artworkLarge)]
+            if let results = try? await YouTubeSearch.smart(
+                term: "\(song.artistName) \(song.trackName)", hints: hints),
+               let first = results.first {
+                await MainActor.run { player.play(first, queue: results) }
+            }
+        }
+    }
+
+    func playArtist(_ artist: String) {
+        Task {
+            let results = await YouTubeSearch.fetchSafe("\(artist) official audio", limit: 15)
+            if let first = results.first {
+                await MainActor.run { player.play(first, queue: results) }
+            }
+        }
     }
 }
 
