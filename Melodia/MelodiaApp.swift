@@ -587,11 +587,13 @@ struct RootView: View {
             TabView(selection: $tab) {
                 HomeView().tag(0)
                     .tabItem { Label("Home", systemImage: "play.circle.fill") }
-                RadioView().tag(1)
-                    .tabItem { Label("Radio", systemImage: "dot.radiowaves.left.and.right") }
-                LibraryView().tag(2)
+                LibraryView().tag(1)
                     .tabItem { Label("Library", systemImage: "music.note.list") }
-                SearchView().tag(3)
+                PlaylistsView().tag(2)
+                    .tabItem { Label("Playlists", systemImage: "list.bullet.rectangle.fill") }
+                FavoritesView().tag(3)
+                    .tabItem { Label("Favorites", systemImage: "heart.fill") }
+                SearchView().tag(4)
                     .tabItem { Label("Search", systemImage: "magnifyingglass") }
             }
             .animation(.spring(response: 0.4, dampingFraction: 0.85), value: tab)
@@ -956,6 +958,7 @@ struct LibraryView: View {
                     NavigationLink { SongsView() } label: { libraryRow("Songs", "music.note") }
                     NavigationLink { FavoritesView() } label: { libraryRow("Favorites", "heart.fill") }
                     NavigationLink { DownloadedView() } label: { libraryRow("Downloaded", "arrow.down.circle.fill") }
+                    NavigationLink { RadioView() } label: { libraryRow("Radio", "dot.radiowaves.left.and.right") }
                 }
                 Section("Recently Added") {
                     ForEach(store.tracks.prefix(10)) { t in TrackRow(track: t, queue: store.tracks) }
