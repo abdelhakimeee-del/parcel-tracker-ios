@@ -57,27 +57,19 @@ final class MusicStore: ObservableObject {
     init() {
         if let data = UserDefaults.standard.data(forKey: key),
            let snap = try? JSONDecoder().decode(Snapshot.self, from: data) {
-            tracks = snap.tracks
+            tracks = snap.tracks.filter { !$0.isExample }
             playlists = snap.playlists
             favorites = Set(snap.favorites)
             recent = snap.recent
             playCounts = snap.playCounts
         } else {
-            tracks = MusicStore.examples
-            playlists = [Playlist(name: "المفضلة للسهرة", trackIDs: []),
+            tracks = []
+            playlists = [Playlist(name: "Evening Favorites", trackIDs: []),
                          Playlist(name: "Rap FR / DZ", trackIDs: [])]
         }
         loading = false
     }
 
-    static let examples: [Track] = (1...6).map { i in
-        Track(title: "Melodia Example \(i)",
-              artist: "SoundHelix — مثال مجاني",
-              urlString: "https://www.soundhelix.com/examples/mp3/SoundHelix-Song-\(i).mp3",
-              lyrics: "مثال مجاني للتجربة.\nأضف أغانيك من الملفات (Files)\nأو برابط MP3 مباشر من المكتبة.",
-              isExample: true,
-              hue: Double(i) / 7.0)
-    }
 
     func save() {
         guard !loading else { return }
@@ -165,7 +157,7 @@ final class MusicStore: ObservableObject {
 
             // Metadata from the copied file (no security scope needed anymore).
             var title = (originalName as NSString).deletingPathExtension
-            var artist = "فنان غير معروف"
+            var artist = "Unknown Artist"
             var artworkName: String? = nil
             let asset = AVURLAsset(url: dest)
             if let items = try? await asset.load(.commonMetadata) {
@@ -201,7 +193,7 @@ final class MusicStore: ObservableObject {
 
     func addTrack(title: String, artist: String, url: String, lyrics: String) {
         let hue = Double(abs(title.hashValue) % 100) / 100.0
-        tracks.insert(Track(title: title, artist: artist.isEmpty ? "فنان غير معروف" : artist,
+        tracks.insert(Track(title: title, artist: artist.isEmpty ? "Unknown Artist" : artist,
                             urlString: url, lyrics: lyrics, hue: hue), at: 0)
     }
 
@@ -431,15 +423,15 @@ struct RootView: View {
         ZStack(alignment: .bottom) {
             TabView(selection: $tab) {
                 HomeView().tag(0)
-                    .tabItem { Label("الرئيسية", systemImage: "play.circle.fill") }
+                    .tabItem { Label("Home", systemImage: "play.circle.fill") }
                 LibraryView().tag(1)
-                    .tabItem { Label("المكتبة", systemImage: "music.note.list") }
+                    .tabItem { Label("Library", systemImage: "music.note.list") }
                 PlaylistsView().tag(2)
-                    .tabItem { Label("القوائم", systemImage: "list.bullet.rectangle.fill") }
+                    .tabItem { Label("Playlists", systemImage: "list.bullet.rectangle.fill") }
                 FavoritesView().tag(3)
-                    .tabItem { Label("المفضلة", systemImage: "heart.fill") }
+                    .tabItem { Label("Favorites", systemImage: "heart.fill") }
                 SearchView().tag(4)
-                    .tabItem { Label("بحث", systemImage: "magnifyingglass") }
+                    .tabItem { Label("Search", systemImage: "magnifyingglass") }
             }
             .animation(.spring(response: 0.4, dampingFraction: 0.85), value: tab)
 
@@ -483,9 +475,9 @@ struct TrackRow: View {
                     .foregroundStyle(isCurrent ? Color.pink : .primary).lineLimit(1)
                 Text(track.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                 if track.isExample {
-                    Text("مثال مجاني").font(.caption2.weight(.semibold)).foregroundStyle(.pink)
+                    Text("Free Example").font(.caption2.weight(.semibold)).foregroundStyle(.pink)
                 } else if track.isLocal {
-                    Text("من ملفاتك").font(.caption2.weight(.semibold)).foregroundStyle(.pink)
+                    Text("From Your Files").font(.caption2.weight(.semibold)).foregroundStyle(.pink)
                 }
             }
             Spacer()
@@ -510,11 +502,11 @@ struct TrackRow: View {
             }
         }
         .contextMenu {
-            Button { player.play(track, queue: queue) } label: { Label("تشغيل", systemImage: "play.fill") }
-            Button { store.toggleFavorite(track) } label: { Label("المفضلة", systemImage: "heart") }
+            Button { player.play(track, queue: queue) } label: { Label("Play", systemImage: "play.fill") }
+            Button { store.toggleFavorite(track) } label: { Label("Favorites", systemImage: "heart") }
             if !track.isExample {
                 Button(role: .destructive) { store.deleteTrack(track) } label: {
-                    Label("حذف", systemImage: "trash")
+                    Label("Delete", systemImage: "trash")
                 }
             }
         }
@@ -566,10 +558,10 @@ struct HomeView: View {
                     // Listening summary (extra touch)
                     HStack(spacing: 14) {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("ملخص الاستماع").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                            Text("\(store.totalPlays) تشغيل").font(.title3.bold())
+                            Text("Listening Summary").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            Text("\(store.totalPlays) Play").font(.title3.bold())
                             if let top = store.topTrack {
-                                Text("الأكثر استماعاً: \(top.title)")
+                                Text("Most Played: \(top.title)")
                                     .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                             }
                         }
@@ -583,7 +575,7 @@ struct HomeView: View {
                     .offset(y: appeared ? 0 : 18)
 
                     if !store.recentTracks.isEmpty {
-                        sectionTitle("استمعت مؤخراً")
+                        sectionTitle("Recently Played")
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 16) {
                                 ForEach(store.recentTracks) { t in
@@ -594,8 +586,8 @@ struct HomeView: View {
                         }
                     }
 
-                    sectionTitle("مقترح لك")
-                    Text("SDM • Werenoi • TIF • Central Cee — أضف أغانيهم من الملفات (Files) أو برابط MP3 من المكتبة")
+                    sectionTitle("Made for You")
+                    Text("SDM • Werenoi • TIF • Central Cee — Add their songs from Files or with an MP3 link in Library")
                         .font(.subheadline).foregroundStyle(.secondary)
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 16) {
@@ -604,7 +596,7 @@ struct HomeView: View {
                         .padding(.horizontal, 2)
                     }
 
-                    sectionTitle("كل الأغاني")
+                    sectionTitle("All Songs")
                     ForEach(store.tracks) { t in
                         TrackRow(track: t, queue: store.tracks)
                         Divider().opacity(0.5)
@@ -634,7 +626,7 @@ struct LibraryView: View {
     var body: some View {
         NavigationStack {
             TrackList(tracks: store.tracks)
-                .navigationTitle("المكتبة")
+                .navigationTitle("Library")
                 .toolbar {
                     ToolbarItemGroup(placement: .topBarTrailing) {
                         Button { showImporter = true } label: {
@@ -649,10 +641,10 @@ struct LibraryView: View {
                               allowsMultipleSelection: true) { result in
                     handleImport(result) { importStatus = $0 }
                 }
-                .alert("الاستيراد من الملفات", isPresented: Binding(
+                .alert("Import from Files", isPresented: Binding(
                     get: { importStatus != nil },
                     set: { if !$0 { importStatus = nil } })) {
-                    Button("حسناً", role: .cancel) { importStatus = nil }
+                    Button("OK", role: .cancel) { importStatus = nil }
                 } message: {
                     Text(importStatus ?? "")
                 }
@@ -666,16 +658,16 @@ struct LibraryView: View {
                 let r = await store.importFiles(urls)
                 await MainActor.run {
                     if r.added > 0 && r.skipped == 0 {
-                        done("تمت إضافة \(r.added) أغنية من ملفاتك 🎵")
+                        done("Added \(r.added) song(s) from your files 🎵")
                     } else if r.added > 0 {
-                        done("أُضيفت \(r.added) أغنية، وتُخطّيت \(r.skipped) (موجودة أصلاً أو تعذّرت قراءتها).")
+                        done("Added \(r.added) song(s), skipped \(r.skipped) (already added or unreadable).")
                     } else {
-                        done("لم تُضف أي أغنية — الملفات موجودة أصلاً أو تعذّرت قراءتها.")
+                        done("No songs added — files already exist or could not be read.")
                     }
                 }
             }
         case .failure:
-            done("تعذّر فتح الملفات. حاول مرة أخرى.")
+            done("Could not open the files. Try again.")
         default:
             break
         }
@@ -715,9 +707,9 @@ struct AddTrackView: View {
                                 .font(.title2)
                                 .foregroundStyle(.pink)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("استيراد من الملفات (Files)")
+                                Text("Import from Files")
                                     .font(.headline).foregroundStyle(.primary)
-                                Text("اختر أغنية أو عدة أغانٍ من هاتفك — MP3 / M4A / WAV / FLAC")
+                                Text("Choose one or more songs from your phone — MP3 / M4A / WAV / FLAC")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
@@ -730,26 +722,26 @@ struct AddTrackView: View {
                         Text(importStatus).font(.subheadline).foregroundStyle(.pink)
                     }
                 } footer: {
-                    Text("تُنسخ الأغاني داخل Melodia وتبقى حتى بعد إغلاق التطبيق، وتُقرأ أسماؤها وأغلفتها تلقائياً.")
+                    Text("Songs are copied into Melodia and stay after closing the app. Titles and artwork are read automatically.")
                 }
-                Section("أو برابط MP3 مباشر") {
-                    TextField("العنوان", text: $title)
-                    TextField("الفنان", text: $artist)
-                    TextField("رابط MP3 مباشر", text: $url)
+                Section("Or with a direct MP3 link") {
+                    TextField("Title", text: $title)
+                    TextField("Artist", text: $artist)
+                    TextField("Direct MP3 link", text: $url)
                         .keyboardType(.URL).autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
                 }
-                Section("الكلمات (اختياري)") {
+                Section("Lyrics (optional)") {
                     TextEditor(text: $lyrics).frame(minHeight: 110)
                 }
             }
-            .navigationTitle("إضافة أغنية")
+            .navigationTitle("Add Song")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("إلغاء") { dismiss() }
+                    Button("Cancel") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("حفظ") {
+                    Button("Save") {
                         store.addTrack(title: title, artist: artist, url: url, lyrics: lyrics)
                         dismiss()
                     }
@@ -773,14 +765,14 @@ struct AddTrackView: View {
                         if r.added > 0 && r.skipped == 0 {
                             dismiss()
                         } else if r.added > 0 {
-                            importStatus = "أُضيفت \(r.added) أغنية، وتُخطّيت \(r.skipped) (موجودة أصلاً أو تعذّرت قراءتها)."
+                            importStatus = "Added \(r.added) song(s), skipped \(r.skipped) (already added or unreadable)."
                         } else {
-                            importStatus = "لم تُضف أي أغنية — الملفات موجودة أصلاً أو تعذّرت قراءتها."
+                            importStatus = "No songs added — files already exist or could not be read."
                         }
                     }
                 }
             case .failure:
-                importStatus = "تعذّر فتح الملفات. حاول مرة أخرى."
+                importStatus = "Could not open the files. Try again."
             default:
                 break
             }
@@ -810,7 +802,7 @@ struct PlaylistsView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                             VStack(alignment: .leading) {
                                 Text(pl.name).font(.body.weight(.medium))
-                                Text("\(pl.trackIDs.count) أغنية")
+                                Text("\(pl.trackIDs.count) songs")
                                     .font(.subheadline).foregroundStyle(.secondary)
                             }
                         }
@@ -819,13 +811,13 @@ struct PlaylistsView: View {
                 .onDelete { idx in store.playlists.remove(atOffsets: idx) }
             }
             .listStyle(.plain)
-            .navigationTitle("قوائم التشغيل")
+            .navigationTitle("Playlists")
             .toolbar {
                 Button { showNew = true } label: { Image(systemName: "plus.circle.fill") }
             }
-            .alert("قائمة جديدة", isPresented: $showNew) {
-                TextField("الاسم", text: $newName)
-                Button("إنشاء") {
+            .alert("New Playlist", isPresented: $showNew) {
+                TextField("Name", text: $newName)
+                Button("Create") {
                     if !newName.isEmpty {
                         withAnimation(.spring()) {
                             store.playlists.append(Playlist(name: newName))
@@ -833,7 +825,7 @@ struct PlaylistsView: View {
                         newName = ""
                     }
                 }
-                Button("إلغاء", role: .cancel) { newName = "" }
+                Button("Cancel", role: .cancel) { newName = "" }
             }
         }
     }
@@ -849,7 +841,7 @@ struct PlaylistDetail: View {
 
     var body: some View {
         TrackList(tracks: tracks)
-            .navigationTitle(playlist?.name ?? "قائمة")
+            .navigationTitle(playlist?.name ?? "Playlist")
             .toolbar {
                 Button { showPicker = true } label: { Image(systemName: "plus") }
             }
@@ -872,7 +864,7 @@ struct PlaylistDetail: View {
                             }
                         }
                     }
-                    .navigationTitle("إضافة أغنية")
+                    .navigationTitle("Add Song")
                 }
                 .presentationBackground(.ultraThinMaterial)
             }
@@ -887,15 +879,15 @@ struct FavoritesView: View {
                 if store.favoriteTracks.isEmpty {
                     VStack(spacing: 12) {
                         Image(systemName: "heart").font(.system(size: 48)).foregroundStyle(.pink)
-                        Text("لا مفضلة بعد").font(.headline)
-                        Text("اضغط القلب على أي أغنية").foregroundStyle(.secondary)
+                        Text("No favorites yet").font(.headline)
+                        Text("Tap the heart on any song").foregroundStyle(.secondary)
                     }
                     .padding(30).liquidGlass(radius: 28)
                 } else {
                     TrackList(tracks: store.favoriteTracks)
                 }
             }
-            .navigationTitle("المفضلة")
+            .navigationTitle("Favorites")
         }
     }
 }
@@ -915,8 +907,8 @@ struct SearchView: View {
     var body: some View {
         NavigationStack {
             TrackList(tracks: results)
-                .navigationTitle("بحث")
-                .searchable(text: $query, prompt: "أغنية أو فنان")
+                .navigationTitle("Search")
+                .searchable(text: $query, prompt: "Song or artist")
                 .animation(.spring(response: 0.4, dampingFraction: 0.85), value: results.count)
         }
     }
@@ -1083,7 +1075,7 @@ struct FullPlayer: View {
 
                     if showLyrics {
                         ScrollView {
-                            Text(t.lyrics.isEmpty ? "لا كلمات لهذه الأغنية" : t.lyrics)
+                            Text(t.lyrics.isEmpty ? "No lyrics for this song" : t.lyrics)
                                 .font(.title3.weight(.semibold))
                                 .foregroundStyle(.white)
                                 .multilineTextAlignment(.center)
