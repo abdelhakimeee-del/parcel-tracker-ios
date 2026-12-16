@@ -4318,7 +4318,11 @@ struct DownloadView: View {
                         if let size = a.fileSize {
                             Text(fmtSize(size)).font(.caption2).foregroundStyle(.secondary)
                         }
-                        // Play first, Download directly under it — always both.
+                    }
+                }
+                Spacer()
+            }
+            // Play first, Download directly under it — always both.
             Button {
                 let t = analysisTrack(a)
                 player.play(t, queue: [t])
