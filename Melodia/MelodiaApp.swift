@@ -3146,19 +3146,58 @@ struct SearchView: View {
         }
     }
 
+    @FocusState private var searchFocused: Bool
+
     var body: some View {
         NavigationStack {
-            Group {
+            VStack(spacing: 0) {
+                // Own search header — always visible and working,
+                // independent of navigation-bar searchable behaviour.
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Search")
+                        .font(.system(size: 34, weight: .bold))
+                    HStack(spacing: 10) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "magnifyingglass")
+                                .foregroundStyle(.secondary)
+                            TextField("Artists, Songs, Lyrics, and More", text: $query)
+                                .focused($searchFocused)
+                                .autocorrectionDisabled()
+                                .textInputAutocapitalization(.never)
+                                .submitLabel(.search)
+                                .onSubmit { rememberSearch(query) }
+                            if !query.isEmpty {
+                                Button { query = "" } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 14).padding(.vertical, 11)
+                        .liquidGlass(radius: 999)
+                        if searchFocused || !query.isEmpty {
+                            Button("Cancel") {
+                                query = ""
+                                searchFocused = false
+                            }
+                            .foregroundStyle(.pink)
+                            .transition(.opacity)
+                        }
+                    }
+                    .animation(.spring(response: 0.4, dampingFraction: 0.85), value: searchFocused)
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 8)
+                .padding(.bottom, 10)
+
                 if query.trimmingCharacters(in: .whitespaces).isEmpty {
                     recentlySearchedView
                 } else {
                     searchResultsView
                 }
             }
-            .navigationTitle("Search")
-            .navigationBarTitleDisplayMode(.large)
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Artists, Songs, Lyrics, and More")
-            .onSubmit(of: .search) { rememberSearch(query) }
+            .navigationBarHidden(true)
             .task(id: query) {
                 await searchCatalog()
                 if Task.isCancelled { return }
