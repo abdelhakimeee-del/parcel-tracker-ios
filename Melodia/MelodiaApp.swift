@@ -707,6 +707,10 @@ final class Player: ObservableObject {
     private var remoteArtworkCache: [String: UIImage] = [:]
 
     func play(_ track: Track, queue: [Track]) {
+        if UserDefaults.standard.bool(forKey: "melodia.offlineOnly"), track.localFileName == nil {
+            notice = "Offline Only is on in Settings. Download this song first, or turn Offline Only off."
+            return
+        }
         // Catalog entries carry only a 30-second preview URL. Never
         // play that: resolve the full song first, or say so clearly.
         if track.isPreview && track.localFileName == nil && track.youtubeID == nil {
@@ -728,7 +732,7 @@ final class Player: ObservableObject {
             return
         }
         if UserDefaults.standard.bool(forKey: "melodia.offlineOnly"), track.localFileName == nil {
-            notice = "Offline Only is on in Settings. Download this song first, or turn Offline Only off."
+            
             return
         }
         self.queue = queue.isEmpty ? [track] : queue
@@ -2332,7 +2336,7 @@ struct SettingsView: View {
                     .disabled(downloaded.isEmpty)
                 }
                 Section("About") {
-                    Text("Melodia plays full songs right inside the app, plus your Files and MP3 links, and free songs you can download for offline listening.")
+                    Text("Melodia plays full songs right inside the app, plus your Files and MP3 links, and downloadable songs you can save for offline listening.")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
             }
@@ -2899,7 +2903,7 @@ enum YouTubeSearch {
                             URLQueryItem(name: "hl", value: hl),
                             URLQueryItem(name: "gl", value: gl)]
         var req = URLRequest(url: comps.url!)
-        req.timeoutInterval = 20
+        req.timeoutInterval = 8
         // A mobile User-Agent makes YouTube redirect to m.youtube.com, whose
         // page contains no videoId JSON at all (verified externally).
         req.setValue(ua, forHTTPHeaderField: "User-Agent")
@@ -3241,18 +3245,15 @@ struct SearchView: View {
     }
 
     static func songKey(_ title: String, _ artist: String) -> String {
-        func norm(_ x: String) -> String {
-            var t = x.lowercased()
-            for junk in ["official audio","official video","official music video","lyrics","audio","video","clip officiel","(official)","feat.","ft."] {
-                t = t.replacingOccurrences(of: junk, with: " ")
-            }
-            return t.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) || $0 == " " }
-                .map(String.init).joined().split(separator: " ").joined(separator: " ")
+        func tokens(_ x: String) -> [String] {
+            x.lowercased()
+                .folding(options: .diacriticInsensitive, locale: .current)
+                .components(separatedBy: CharacterSet.alphanumerics.inverted)
+                .filter { !$0.isEmpty && !["official","audio","video","clip","officiel","lyrics","feat","ft","remastered"].contains($0) }
         }
-        // YouTube titles often embed the artist; key on title words only
-        // when artist already appears inside the title.
-        let nt = norm(title), na = norm(artist)
-        return nt.contains(na) || na.isEmpty ? nt : nt + "|" + na
+        let artistTokens = Set(tokens(artist))
+        let titleTokens = tokens(title).filter { !artistTokens.contains($0) }
+        return titleTokens.sorted().joined(separator: " ") + "|" + (artistTokens.sorted().first ?? "")
     }
 
     func rememberSearch(_ term: String) {
@@ -3313,8 +3314,10 @@ struct SearchView: View {
     @ViewBuilder var searchResultsView: some View {
         List {
             // Live query suggestions
-            let suggestions = Array(Set(catalog.prefix(8).map { $0.artistName } +
-                                       catalog.prefix(8).map { "\($0.artistName) \($0.trackName)" }))
+            var seenSug = Set<String>()
+            let suggestions = (catalog.prefix(8).map { $0.artistName } +
+                               catalog.prefix(8).map { "\($0.artistName) \($0.trackName)" })
+                .filter { seenSug.insert($0.lowercased()).inserted }
                 .filter { $0.caseInsensitiveCompare(query) != .orderedSame }
                 .prefix(3)
             if !suggestions.isEmpty {
@@ -4000,7 +4003,7 @@ enum LinkAnalyzer {
 
         // 5) Any other page: OpenGraph title/cover + a direct audio link
         //    embedded in the page, when the site itself offers one.
-        var req = URLRequest(url: url); req.timeoutInterval = 20
+        var req = URLRequest(url: url); req.timeoutInterval = 8
         req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
                      forHTTPHeaderField: "User-Agent")
         let (data, response) = try await URLSession.shared.data(for: req)
