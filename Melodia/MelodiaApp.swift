@@ -236,21 +236,21 @@ final class MusicStore: ObservableObject {
                     }
                 default: break
                 }
-                switch item.identifier {
-                case .id3MetadataSongName, .iTunesMetadataSongName: setIfEmpty(&title)
-                case .id3MetadataLeadPerformer, .id3MetadataBand, .iTunesMetadataArtist: setIfEmpty(&artist)
-                case .id3MetadataAlbumTitle, .iTunesMetadataAlbum: setIfEmpty(&album)
-                case .id3MetadataGenre, .iTunesMetadataGenre: setIfEmpty(&genre)
-                case .id3MetadataYear, .id3MetadataRecordingTime, .iTunesMetadataReleaseDate:
+                let rawID = item.identifier?.rawValue ?? ""
+                if rawID.contains("TIT2") || rawID.contains("©nam") { setIfEmpty(&title) }
+                if rawID.contains("TPE1") || rawID.contains("TPE2") || rawID.contains("©ART") || rawID.contains("aART") { setIfEmpty(&artist) }
+                if rawID.contains("TALB") || rawID.contains("©alb") { setIfEmpty(&album) }
+                if rawID.contains("TCON") || rawID.contains("©gen") || rawID.contains("gnre") { setIfEmpty(&genre) }
+                if rawID.contains("TYER") || rawID.contains("TDRC") || rawID.contains("©day") {
                     if year == nil, let text, text.count >= 4 { year = String(text.prefix(4)) }
-                case .iTunesMetadataCoverArt:
+                }
+                if rawID.contains("covr") || rawID.contains("APIC") {
                     if artworkName == nil, let data = try? await item.load(.dataValue), !data.isEmpty {
                         let name = (destName as NSString).deletingPathExtension + ".artwork.jpg"
                         if (try? data.write(to: MusicStore.musicDirectory.appendingPathComponent(name))) != nil {
                             artworkName = name
                         }
                     }
-                default: break
                 }
             }
             // Filename inference: "Artist - Title", "01. Artist – Title (Official Audio)"…
@@ -293,8 +293,8 @@ final class MusicStore: ObservableObject {
             let finalTitle = title ?? fileBase
             let hue = Double(abs(finalTitle.hashValue) % 100) / 100.0
             added.append(Track(title: finalTitle, artist: artist ?? "Unknown Artist", urlString: "",
-                               hue: hue, album: album, localFileName: destName,
-                               artworkFileName: artworkName, fileSize: size,
+                               hue: hue, localFileName: destName,
+                               artworkFileName: artworkName, fileSize: size, album: album,
                                artworkURLString: artworkURL,
                                genre: genre, year: year,
                                addedAt: Date().addingTimeInterval(Double(added.count))))
