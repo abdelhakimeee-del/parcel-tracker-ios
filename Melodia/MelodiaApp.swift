@@ -589,11 +589,9 @@ struct RootView: View {
                     .tabItem { Label("Home", systemImage: "play.circle.fill") }
                 LibraryView().tag(1)
                     .tabItem { Label("Library", systemImage: "music.note.list") }
-                PlaylistsView().tag(2)
-                    .tabItem { Label("Playlists", systemImage: "list.bullet.rectangle.fill") }
-                FavoritesView().tag(3)
+                FavoritesView().tag(2)
                     .tabItem { Label("Favorites", systemImage: "heart.fill") }
-                SearchView().tag(4)
+                SearchView().tag(3)
                     .tabItem { Label("Search", systemImage: "magnifyingglass") }
             }
             .animation(.spring(response: 0.4, dampingFraction: 0.85), value: tab)
