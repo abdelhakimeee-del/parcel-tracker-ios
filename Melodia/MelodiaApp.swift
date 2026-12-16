@@ -1211,6 +1211,40 @@ struct TrackList: View {
 }
 
 
+
+/// Stable photo picker presented as its own sheet. The SwiftUI
+/// PhotosPicker inside the Edit Song sheet was dismissing itself,
+/// so cover picking goes through PHPickerViewController instead.
+struct PhotoPickerSheet: UIViewControllerRepresentable {
+    @Environment(\.dismiss) var dismiss
+    var onPick: (Data) -> Void
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+    func makeUIViewController(context: Context) -> PHPickerViewController {
+        var config = PHPickerConfiguration(photoLibrary: .shared())
+        config.filter = .images
+        config.selectionLimit = 1
+        let picker = PHPickerViewController(configuration: config)
+        picker.delegate = context.coordinator
+        return picker
+    }
+    func updateUIViewController(_ vc: PHPickerViewController, context: Context) {}
+    final class Coordinator: NSObject, PHPickerViewControllerDelegate {
+        let parent: PhotoPickerSheet
+        init(parent: PhotoPickerSheet) { self.parent = parent }
+        func picker(_ picker: PHPickerViewController,
+                    didFinishPicking results: [PHPickerResult]) {
+            parent.dismiss()
+            guard let provider = results.first?.itemProvider,
+                  provider.canLoadObject(ofClass: UIImage.self) else { return }
+            provider.loadObject(ofClass: UIImage.self) { object, _ in
+                guard let img = object as? UIImage,
+                      let data = img.jpegData(compressionQuality: 0.9) else { return }
+                DispatchQueue.main.async { self.parent.onPick(data) }
+            }
+        }
+    }
+}
+
 struct EditTrackView: View {
     @EnvironmentObject var store: MusicStore
     @EnvironmentObject var player: Player
@@ -1223,7 +1257,7 @@ struct EditTrackView: View {
     @State private var year = ""
     @State private var artworkFileName: String? = nil
     @State private var artworkURLString: String? = nil
-    @State private var photoItem: PhotosPickerItem? = nil
+    @State private var showPhotoPicker = false
     @State private var coverResults: [CatalogSong] = []
     @State private var searchingCover = false
 
@@ -1242,16 +1276,26 @@ struct EditTrackView: View {
                     HStack(spacing: 16) {
                         Artwork(track: previewTrack, size: 84)
                             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        VStack(alignment: .leading, spacing: 10) {
-                            PhotosPicker(selection: $photoItem, matching: .images) {
+                        VStack(alignment: .leading, spacing: 14) {
+                            Button { showPhotoPicker = true } label: {
                                 Label("Choose from Photos", systemImage: "photo")
+                                    .font(.subheadline.weight(.semibold))
+                                    .padding(.horizontal, 16).padding(.vertical, 10)
+                                    .liquidGlass(radius: 999)
                             }
+                            .buttonStyle(.plain)
                             Button {
                                 Task { await searchCover() }
                             } label: {
-                                if searchingCover { ProgressView() }
-                                else { Label("Search Cover", systemImage: "magnifyingglass") }
+                                Group {
+                                    if searchingCover { ProgressView() }
+                                    else { Label("Search Cover", systemImage: "magnifyingglass") }
+                                }
+                                .font(.subheadline.weight(.semibold))
+                                .padding(.horizontal, 16).padding(.vertical, 10)
+                                .liquidGlass(radius: 999)
                             }
+                            .buttonStyle(.plain)
                         }
                     }
                     if !coverResults.isEmpty {
@@ -1315,15 +1359,14 @@ struct EditTrackView: View {
                 artworkFileName = track.artworkFileName
                 artworkURLString = track.artworkURLString
             }
-            .onChange(of: photoItem) { _, item in
-                guard let item else { return }
-                Task {
-                    if let data = try? await item.loadTransferable(type: Data.self),
-                       let name = store.saveCoverImage(data, for: track) {
+            .sheet(isPresented: $showPhotoPicker) {
+                PhotoPickerSheet { data in
+                    if let name = store.saveCoverImage(data, for: track) {
                         artworkFileName = name
                         artworkURLString = nil
                     }
                 }
+                .ignoresSafeArea()
             }
         }
         .presentationDetents([.large])
@@ -1542,9 +1585,9 @@ struct PlaylistCoverEditor: View {
     @EnvironmentObject var store: MusicStore
     let playlist: Playlist
     var size: CGFloat = 52
-    @State private var photoItem: PhotosPickerItem? = nil
+    @State private var showPhotoPicker = false
     var body: some View {
-        PhotosPicker(selection: $photoItem, matching: .images) {
+        Button { showPhotoPicker = true } label: {
             PlaylistCover(playlist: playlist, size: size)
                 .overlay(alignment: .bottomTrailing) {
                     Image(systemName: "pencil.circle.fill")
@@ -1556,13 +1599,11 @@ struct PlaylistCoverEditor: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Change playlist cover")
-        .onChange(of: photoItem) { _, item in
-            guard let item else { return }
-            Task {
-                if let data = try? await item.loadTransferable(type: Data.self) {
-                    await MainActor.run { store.setPlaylistCover(data, playlistID: playlist.id) }
-                }
+        .sheet(isPresented: $showPhotoPicker) {
+            PhotoPickerSheet { data in
+                store.setPlaylistCover(data, playlistID: playlist.id)
             }
+            .ignoresSafeArea()
         }
     }
 }
@@ -1953,7 +1994,7 @@ struct PlaylistDetail: View {
     @State private var showEdit = false
     @State private var editName = ""
     @State private var editDetails = ""
-    @State private var photoItem: PhotosPickerItem? = nil
+    @State private var showPhotoPicker = false
 
     var playlist: Playlist? { store.playlists.first { $0.id == playlistID } }
     var tracks: [Track] { (playlist?.trackIDs ?? []).compactMap { store.track($0) } }
@@ -1975,9 +2016,12 @@ struct PlaylistDetail: View {
                         }
                         Text("\(tracks.count) songs").font(.subheadline).foregroundStyle(.secondary)
                         HStack(spacing: 12) {
-                            PhotosPicker(selection: $photoItem, matching: .images) {
+                            Button { showPhotoPicker = true } label: {
                                 Label("Change Cover", systemImage: "photo")
+                                    .padding(.horizontal, 14).padding(.vertical, 8)
+                                    .liquidGlass(radius: 999)
                             }
+                            .buttonStyle(.plain)
                             ShareLink(item: pl.name + "\n" + tracks.map { "\($0.title) — \($0.artist)" }.joined(separator: "\n")) {
                                 Label("Share", systemImage: "square.and.arrow.up")
                             }
@@ -2037,14 +2081,12 @@ struct PlaylistDetail: View {
                 }
                 Button("Cancel", role: .cancel) {}
             }
-            .onChange(of: photoItem) { _, item in
-                guard let item else { return }
-                Task {
-                    if let data = try? await item.loadTransferable(type: Data.self) {
-                        let name = "playlist-\(playlistID.uuidString).jpg"
-                        try? data.write(to: MusicStore.musicDirectory.appendingPathComponent(name))
-                        await MainActor.run { update { $0.coverFileName = name; $0.coverArtworkURLString = nil } }
-                    }
+            .sheet(isPresented: $showPhotoPicker) {
+                PhotoPickerSheet { data in
+                    store.setPlaylistCover(data, playlistID: playlistID)
+                }
+                .ignoresSafeArea()
+            }
                 }
             }
             .sheet(isPresented: $showPicker) {
