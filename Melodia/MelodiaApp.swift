@@ -2,6 +2,7 @@ import SwiftUI
 import AVFoundation
 import UniformTypeIdentifiers
 import UIKit
+import WebKit
 
 // MARK: - Models
 
@@ -20,6 +21,8 @@ struct Track: Identifiable, Codable, Equatable, Hashable {
     var album: String? = nil
     var artworkURLString: String? = nil
     var isPreview: Bool = false
+    var youtubeID: String? = nil
+    var isDownloadable: Bool? = nil
 
     var isLocal: Bool { localFileName != nil }
 
@@ -45,6 +48,8 @@ final class MusicStore: ObservableObject {
     @Published var favorites: Set<UUID> = [] { didSet { save() } }
     @Published var recent: [UUID] = [] { didSet { save() } }
     @Published var playCounts: [String: Int] = [:] { didSet { save() } }
+    @Published var downloadProgress: [UUID: Double] = [:]
+    @Published var downloadError: String? = nil
 
     private let key = "melodia.store.v1"
     private var loading = true
@@ -210,6 +215,55 @@ final class MusicStore: ObservableObject {
         return t
     }
 
+    /// Download a full song (direct MP3 link or Audius free track) for offline playback.
+    func downloadTrack(_ t: Track) {
+        guard t.localFileName == nil, !t.isPreview, t.youtubeID == nil,
+              let url = URL(string: t.urlString), downloadProgress[t.id] == nil else { return }
+        if !tracks.contains(where: { $0.id == t.id }) { tracks.insert(t, at: 0) }
+        downloadProgress[t.id] = 0
+        downloadError = nil
+        Task { @MainActor in
+            do {
+                let (bytes, response) = try await URLSession.shared.bytes(from: url)
+                let total = response.expectedContentLength
+                var data = Data()
+                if total > 0 { data.reserveCapacity(Int(total)) }
+                var received: Int64 = 0
+                for try await byte in bytes {
+                    data.append(byte); received += 1
+                    if total > 0 && received % 65536 == 0 {
+                        downloadProgress[t.id] = Double(received) / Double(total)
+                    }
+                }
+                guard data.count > 10000 else { throw URLError(.badServerResponse) }
+                var ext = url.pathExtension.lowercased()
+                if ext.isEmpty || ext.count > 5 { ext = "mp3" }
+                let base = t.title.replacingOccurrences(of: "/", with: "-")
+                var name = "\(base).\(ext)"; var n = 2
+                while FileManager.default.fileExists(atPath: MusicStore.musicDirectory.appendingPathComponent(name).path) {
+                    name = "\(base)-\(n).\(ext)"; n += 1
+                }
+                try data.write(to: MusicStore.musicDirectory.appendingPathComponent(name))
+                if let i = tracks.firstIndex(where: { $0.id == t.id }) {
+                    tracks[i].localFileName = name
+                    tracks[i].fileSize = Int64(data.count)
+                }
+                downloadProgress[t.id] = nil
+            } catch {
+                downloadProgress[t.id] = nil
+                downloadError = "Download failed for \(t.title). Check the link and connection."
+            }
+        }
+    }
+
+    func removeDownload(_ t: Track) {
+        guard let name = t.localFileName, !t.urlString.isEmpty else { return }
+        try? FileManager.default.removeItem(at: MusicStore.musicDirectory.appendingPathComponent(name))
+        if let i = tracks.firstIndex(where: { $0.id == t.id }) {
+            tracks[i].localFileName = nil; tracks[i].fileSize = nil
+        }
+    }
+
     func deleteTrack(_ t: Track) {
         if let name = t.localFileName {
             try? FileManager.default.removeItem(
@@ -242,6 +296,8 @@ final class Player: ObservableObject {
     private var avPlayer: AVPlayer?
     private var timer: Timer?
     weak var store: MusicStore?
+    weak var webView: WKWebView?
+    var isYouTube: Bool { current?.youtubeID != nil }
 
     init() {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
@@ -257,6 +313,13 @@ final class Player: ObservableObject {
     }
 
     private func start(_ track: Track) {
+        if track.youtubeID != nil {
+            avPlayer?.pause(); avPlayer = nil
+            current = track; progress = 0; duration = 0
+            withAnimation(.spring(response: 0.45, dampingFraction: 0.8)) { isPlaying = true }
+            store?.markPlayed(track)
+            return
+        }
         guard let url = track.playbackURL else { return }
         current = track
         progress = 0
@@ -269,6 +332,12 @@ final class Player: ObservableObject {
     }
 
     func toggle() {
+        if isYouTube {
+            let cmd = isPlaying ? "pauseVideo" : "playVideo"
+            webView?.evaluateJavaScript("document.querySelector('iframe').contentWindow.postMessage(JSON.stringify({event:'command',func:'\(cmd)',args:[]}),'*')")
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) { isPlaying.toggle() }
+            return
+        }
         guard avPlayer != nil else { return }
         if isPlaying { avPlayer?.pause() } else { avPlayer?.play() }
         withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) { isPlaying.toggle() }
@@ -472,6 +541,11 @@ struct RootView: View {
             .environmentObject(player)
         }
         .animation(.spring(response: 0.5, dampingFraction: 0.85), value: player.current?.id)
+        .onChange(of: player.current?.id) { _, _ in
+            if player.current?.youtubeID != nil {
+                withAnimation(.spring(response: 0.55, dampingFraction: 0.82)) { showPlayer = true }
+            }
+        }
     }
 }
 
@@ -495,11 +569,24 @@ struct TrackRow: View {
                 Text(track.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                 if track.isExample {
                     Text("Free Example").font(.caption2.weight(.semibold)).foregroundStyle(.pink)
+                } else if track.youtubeID != nil {
+                    Text("YouTube • Full Song").font(.caption2.weight(.semibold)).foregroundStyle(.red)
                 } else if track.isLocal {
-                    Text("From Your Files").font(.caption2.weight(.semibold)).foregroundStyle(.pink)
+                    Text("Downloaded • Offline").font(.caption2.weight(.semibold)).foregroundStyle(.green)
+                } else if track.isPreview {
+                    Text("PREVIEW 30s").font(.caption2.weight(.semibold)).foregroundStyle(.pink)
                 }
             }
             Spacer()
+            if let p = store.downloadProgress[track.id] {
+                ProgressView(value: p).frame(width: 44)
+            } else if track.localFileName == nil && !track.isPreview && track.youtubeID == nil && !track.urlString.isEmpty {
+                Button { store.downloadTrack(track) } label: {
+                    Label("Download", systemImage: "arrow.down.circle.fill").font(.caption.weight(.semibold)).foregroundStyle(.pink)
+                }.buttonStyle(.plain)
+            } else if track.isLocal && !track.urlString.isEmpty {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+            }
             if isCurrent { Equalizer(playing: player.isPlaying) }
             Button {
                 store.toggleFavorite(track)
@@ -523,6 +610,12 @@ struct TrackRow: View {
         .contextMenu {
             Button { player.play(track, queue: queue) } label: { Label("Play", systemImage: "play.fill") }
             Button { store.toggleFavorite(track) } label: { Label("Favorites", systemImage: "heart") }
+            if track.localFileName == nil && !track.isPreview && track.youtubeID == nil && !track.urlString.isEmpty {
+                Button { store.downloadTrack(track) } label: { Label("Download for Offline", systemImage: "arrow.down.circle") }
+            }
+            if track.isLocal && !track.urlString.isEmpty {
+                Button { store.removeDownload(track) } label: { Label("Remove Download", systemImage: "trash.slash") }
+            }
             if !track.isExample {
                 Button(role: .destructive) { store.deleteTrack(track) } label: {
                     Label("Delete", systemImage: "trash")
@@ -655,10 +748,12 @@ struct LibraryView: View {
                     }
                 }
                 .sheet(isPresented: $showAdd) { AddTrackView().environmentObject(store) }
-                .fileImporter(isPresented: $showImporter,
-                              allowedContentTypes: AudioImport.types,
-                              allowsMultipleSelection: true) { result in
-                    handleImport(result) { importStatus = $0 }
+                .sheet(isPresented: $showImporter) {
+                    DocumentPicker { urls in
+                        showImporter = false
+                        handleImport(.success(urls)) { importStatus = $0 }
+                    }
+                    .ignoresSafeArea()
                 }
                 .alert("Import from Files", isPresented: Binding(
                     get: { importStatus != nil },
@@ -693,10 +788,29 @@ struct LibraryView: View {
     }
 }
 
+struct DocumentPicker: UIViewControllerRepresentable {
+    var onPick: ([URL]) -> Void
+    func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick) }
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: AudioImport.types, asCopy: true)
+        picker.allowsMultipleSelection = true
+        picker.delegate = context.coordinator
+        return picker
+    }
+    func updateUIViewController(_ vc: UIDocumentPickerViewController, context: Context) {}
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let onPick: ([URL]) -> Void
+        init(onPick: @escaping ([URL]) -> Void) { self.onPick = onPick }
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            onPick(urls)
+        }
+    }
+}
+
 enum AudioImport {
     static var types: [UTType] {
         var list: [UTType] = [.audio]
-        for ext in ["mp3", "m4a", "aac", "wav", "flac", "aiff", "caf"] {
+        for ext in ["mp3", "m4a", "aac", "wav", "flac", "aiff", "caf", "ogg", "opus", "webm", "mp4"] {
             if let t = UTType(filenameExtension: ext) { list.append(t) }
         }
         return list
@@ -770,11 +884,9 @@ struct AddTrackView: View {
         }
         .presentationDetents([.medium, .large])
         .presentationBackground(.ultraThinMaterial)
-        .fileImporter(isPresented: $showImporter,
-                      allowedContentTypes: AudioImport.types,
-                      allowsMultipleSelection: true) { result in
-            switch result {
-            case .success(let urls) where !urls.isEmpty:
+        .sheet(isPresented: $showImporter) {
+            DocumentPicker { urls in
+                showImporter = false
                 importing = true
                 importStatus = nil
                 Task {
@@ -790,11 +902,8 @@ struct AddTrackView: View {
                         }
                     }
                 }
-            case .failure:
-                importStatus = "Could not open the files. Try again."
-            default:
-                break
             }
+            .ignoresSafeArea()
         }
     }
 }
@@ -942,6 +1051,8 @@ struct SearchView: View {
     @State private var searching = false
     @State private var searchError: String? = nil
     @State private var addedIDs: Set<Int> = []
+    @State private var youtube: [Track] = []
+    @State private var audius: [Track] = []
 
     var libraryResults: [Track] {
         if query.isEmpty { return store.tracks }
@@ -955,22 +1066,30 @@ struct SearchView: View {
         NavigationStack {
             VStack(spacing: 0) {
                 Picker("Scope", selection: $scope) {
-                    Text("Catalog").tag(0)
-                    Text("Your Library").tag(1)
+                    Text("YouTube").tag(0)
+                    Text("Free Full").tag(1)
+                    Text("Catalog").tag(2)
+                    Text("Library").tag(3)
                 }
                 .pickerStyle(.segmented)
                 .padding(.horizontal, 20)
                 .padding(.bottom, 8)
 
-                if scope == 1 {
+                if scope == 3 {
                     TrackList(tracks: libraryResults)
+                } else if scope == 0 {
+                    fullList(tracks: youtube, emptyTitle: "Search YouTube",
+                             footer: "Full songs play inside Melodia with the official YouTube player. YouTube does not allow downloading, so offline is for your files, MP3 links and Free Full songs.")
+                } else if scope == 1 {
+                    fullList(tracks: audius, emptyTitle: "Search free full songs",
+                             footer: "Full songs from Audius, a free music platform. Tap the download icon to save for offline listening.")
                 } else {
                     catalogList
                 }
             }
             .navigationTitle("Search")
             .searchable(text: $query, prompt: "Songs, artists, albums")
-            .task(id: query) { await searchCatalog() }
+            .task(id: query) { await searchCatalog(); await searchYouTube(); await searchAudius() }
             .animation(.spring(response: 0.4, dampingFraction: 0.85), value: catalog.count)
         }
     }
@@ -980,7 +1099,7 @@ struct SearchView: View {
             ContentUnavailableView("Search real songs",
                 systemImage: "magnifyingglass",
                 description: Text("Find any song, play its official preview, and add it to your library."))
-        } else if searching && catalog.isEmpty {
+        } else if searching && catalog.isEmpty && scope == 2 {
             ProgressView("Searching…").frame(maxHeight: .infinity)
         } else if let searchError, catalog.isEmpty {
             ContentUnavailableView("Search failed", systemImage: "wifi.exclamationmark",
@@ -998,6 +1117,110 @@ struct SearchView: View {
                 }
             }
             .listStyle(.plain)
+        }
+    }
+
+    @ViewBuilder func fullList(tracks: [Track], emptyTitle: String, footer: String) -> some View {
+        if query.trimmingCharacters(in: .whitespaces).isEmpty {
+            ContentUnavailableView(emptyTitle, systemImage: "magnifyingglass",
+                description: Text("Type a song or artist name."))
+        } else if searching && tracks.isEmpty {
+            ProgressView("Searching…").frame(maxHeight: .infinity)
+        } else if tracks.isEmpty {
+            ContentUnavailableView.search(text: query)
+        } else {
+            List {
+                Section {
+                    ForEach(tracks) { t in
+                        TrackRow(track: t, queue: tracks)
+                            .contextMenu {
+                                Button { addFull(t) } label: { Label("Add to Library", systemImage: "plus") }
+                                ForEach(store.playlists) { pl in
+                                    Button { addFull(t, playlist: pl) } label: { Label("Add to \(pl.name)", systemImage: "list.bullet") }
+                                }
+                            }
+                            .swipeActions {
+                                Button { addFull(t) } label: { Label("Add", systemImage: "plus") }.tint(.pink)
+                            }
+                    }
+                } footer: { Text(footer) }
+            }
+            .listStyle(.plain)
+        }
+    }
+
+    func addFull(_ t: Track, playlist: Playlist? = nil) {
+        let track = store.addCatalogTrack(t)
+        if let playlist, let i = store.playlists.firstIndex(where: { $0.id == playlist.id }),
+           !store.playlists[i].trackIDs.contains(track.id) {
+            store.playlists[i].trackIDs.append(track.id); store.save()
+        }
+    }
+
+    func searchYouTube() async {
+        let term = query.trimmingCharacters(in: .whitespaces)
+        guard !term.isEmpty else { youtube = []; return }
+        var comps = URLComponents(string: "https://www.youtube.com/results")!
+        comps.queryItems = [URLQueryItem(name: "search_query", value: term + " audio")]
+        var req = URLRequest(url: comps.url!)
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+        req.setValue("en-US", forHTTPHeaderField: "Accept-Language")
+        guard let (data, _) = try? await URLSession.shared.data(for: req),
+              let html = String(data: data, encoding: .utf8) else { return }
+        var seen = Set<String>(); var out: [Track] = []
+        let pattern = #""videoId":"([A-Za-z0-9_-]{11})".*?"title":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)"\}\].*?"ownerText":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)""#
+        if let regex = try? NSRegularExpression(pattern: pattern) {
+            let ns = html as NSString
+            for m in regex.matches(in: html, range: NSRange(location: 0, length: ns.length)) {
+                let vid = ns.substring(with: m.range(at: 1))
+                if seen.contains(vid) { continue }
+                seen.insert(vid)
+                func clean(_ raw: String) -> String {
+                    let wrapped = "\"" + raw + "\""
+                    if let d = wrapped.data(using: .utf8),
+                       let v = try? JSONDecoder().decode(String.self, from: d) { return v }
+                    return raw
+                }
+                let title = clean(ns.substring(with: m.range(at: 2)))
+                let artist = clean(ns.substring(with: m.range(at: 3)))
+                out.append(Track(title: title, artist: artist,
+                                 urlString: "https://www.youtube.com/watch?v=" + vid,
+                                 hue: Double(abs(title.hashValue) % 100) / 100.0,
+                                 artworkURLString: "https://i.ytimg.com/vi/" + vid + "/hqdefault.jpg",
+                                 youtubeID: vid))
+                if out.count >= 25 { break }
+            }
+        }
+        if !Task.isCancelled { youtube = out }
+    }
+
+    struct AudiusResponse: Decodable {
+        struct Item: Decodable {
+            var id: String; var title: String
+            var artwork: [String: String]?
+            var user: User; var is_downloadable: Bool?
+            struct User: Decodable { var name: String }
+        }
+        var data: [Item]
+    }
+
+    func searchAudius() async {
+        let term = query.trimmingCharacters(in: .whitespaces)
+        guard !term.isEmpty else { audius = []; return }
+        var comps = URLComponents(string: "https://discoveryprovider.audius.co/v1/tracks/search")!
+        comps.queryItems = [URLQueryItem(name: "query", value: term),
+                            URLQueryItem(name: "app_name", value: "Melodia"),
+                            URLQueryItem(name: "limit", value: "25")]
+        guard let (data, _) = try? await URLSession.shared.data(from: comps.url!),
+              let resp = try? JSONDecoder().decode(AudiusResponse.self, from: data) else { return }
+        if !Task.isCancelled {
+            audius = resp.data.map { item in
+                Track(title: item.title, artist: item.user.name,
+                      urlString: "https://discoveryprovider.audius.co/v1/tracks/\(item.id)/stream?app_name=Melodia",
+                      hue: Double(abs(item.title.hashValue) % 100) / 100.0,
+                      artworkURLString: item.artwork?["480x480"] ?? item.artwork?["150x150"],
+                      isDownloadable: item.is_downloadable)
+            }
         }
     }
 
@@ -1075,6 +1298,38 @@ struct SearchView: View {
         } catch {
             if !Task.isCancelled { searchError = "Check your connection and try again." }
         }
+    }
+}
+
+struct YouTubePlayerView: UIViewRepresentable {
+    @EnvironmentObject var player: Player
+    let videoID: String
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.allowsInlineMediaPlayback = true
+        config.mediaTypesRequiringUserActionForPlayback = []
+        let web = WKWebView(frame: .zero, configuration: config)
+        web.scrollView.isScrollEnabled = false
+        web.isOpaque = false
+        web.backgroundColor = .clear
+        player.webView = web
+        load(web)
+        return web
+    }
+    func updateUIView(_ web: WKWebView, context: Context) {
+        player.webView = web
+        if context.coordinator.loadedID != videoID { load(web); context.coordinator.loadedID = videoID }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    final class Coordinator { var loadedID: String? = nil }
+    private func load(_ web: WKWebView) {
+        let html = """
+        <html><head><meta name="viewport" content="width=device-width, initial-scale=1">
+        <style>html,body{margin:0;background:#000;height:100%}iframe{width:100%;height:100%;border:0}</style></head>
+        <body><iframe src="https://www.youtube-nocookie.com/embed/\(videoID)?playsinline=1&autoplay=1&rel=0&enablejsapi=1"
+        allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe></body></html>
+        """
+        web.loadHTMLString(html, baseURL: URL(string: "https://www.youtube-nocookie.com"))
     }
 }
 
@@ -1159,12 +1414,20 @@ struct FullPlayer: View {
                     Capsule().fill(.white.opacity(0.45)).frame(width: 42, height: 5)
                         .padding(.top, 10)
 
+                    if let vid = t.youtubeID {
+                        YouTubePlayerView(videoID: vid)
+                            .frame(height: 220)
+                            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .stroke(.white.opacity(0.35), lineWidth: 0.8))
+                    } else {
                     Artwork(track: t, size: 300, playing: player.isPlaying)
                         .matchedGeometryEffect(id: "artwork", in: namespace)
                         .scaleEffect((player.isPlaying ? 1.0 : 0.88) * (appeared ? 1 : 0.7))
                         .opacity(appeared ? 1 : 0)
                         .animation(.spring(response: 0.6, dampingFraction: 0.75), value: player.isPlaying)
                         .onTapGesture(count: 2) { store.toggleFavorite(t) }
+                    }
 
                     VStack(spacing: 4) {
                         Text(t.title).font(.title2.bold()).foregroundStyle(.white).lineLimit(1)
@@ -1228,6 +1491,18 @@ struct FullPlayer: View {
                         glassButton(icon: "text.quote", active: showLyrics) {
                             withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
                                 showLyrics.toggle(); showQueue = false
+                            }
+                        }
+                        if t.youtubeID == nil && !t.isPreview && !t.urlString.isEmpty {
+                            if let p = store.downloadProgress[t.id] {
+                                VStack(spacing: 2) {
+                                    ProgressView(value: p).frame(width: 44)
+                                    Text("\(Int(p * 100))%").font(.caption2).foregroundStyle(.white)
+                                }.frame(width: 54, height: 54).liquidGlass(radius: 27)
+                            } else if t.isLocal {
+                                glassButton(icon: "checkmark.circle.fill", active: true) { store.removeDownload(t) }
+                            } else {
+                                glassButton(icon: "arrow.down.circle.fill", active: false) { store.downloadTrack(t) }
                             }
                         }
                         glassButton(icon: "list.bullet", active: showQueue) {
