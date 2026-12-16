@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 import UIKit
 import WebKit
 import MediaPlayer
+import AVKit
 import PhotosUI
 
 // MARK: - Models
@@ -586,13 +587,11 @@ struct RootView: View {
             TabView(selection: $tab) {
                 HomeView().tag(0)
                     .tabItem { Label("Home", systemImage: "play.circle.fill") }
-                LibraryView().tag(1)
+                RadioView().tag(1)
+                    .tabItem { Label("Radio", systemImage: "dot.radiowaves.left.and.right") }
+                LibraryView().tag(2)
                     .tabItem { Label("Library", systemImage: "music.note.list") }
-                PlaylistsView().tag(2)
-                    .tabItem { Label("Playlists", systemImage: "list.bullet.rectangle.fill") }
-                FavoritesView().tag(3)
-                    .tabItem { Label("Favorites", systemImage: "heart.fill") }
-                SearchView().tag(4)
+                SearchView().tag(3)
                     .tabItem { Label("Search", systemImage: "magnifyingglass") }
             }
             .animation(.spring(response: 0.4, dampingFraction: 0.85), value: tab)
@@ -905,6 +904,42 @@ struct SettingsView: View {
     }
 }
 
+struct RadioView: View {
+    @EnvironmentObject var store: MusicStore
+    @State private var stations: [(String, String, [Track])] = []
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 26) {
+                    if stations.isEmpty {
+                        HStack(spacing: 10) { ProgressView(); Text("Loading stations…").foregroundStyle(.secondary) }
+                    }
+                    ForEach(stations, id: \.0) { name, subtitle, tracks in
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(name).font(.title2.bold())
+                            Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 16) { ForEach(tracks) { t in BigCard(track: t, queue: tracks) } }
+                            }
+                        }
+                    }
+                }.padding(20).padding(.bottom, 90)
+            }
+            .navigationTitle("Radio")
+            .task {
+                if stations.isEmpty {
+                    async let a = YouTubeSearch.fetch("rap français mix 2026 official audio", limit: 12)
+                    async let b = YouTubeSearch.fetch("top hits radio mix official audio", limit: 12)
+                    async let c = YouTubeSearch.fetch("chill beats radio official audio", limit: 12)
+                    stations = [("Rap FR Radio", "SDM, Werenoi, TIF and more", await a),
+                                ("Top Hits Radio", "The biggest songs right now", await b),
+                                ("Chill Radio", "Relax and unwind", await c)]
+                }
+            }
+        }
+    }
+}
+
 struct LibraryView: View {
     @EnvironmentObject var store: MusicStore
     @State private var showAdd = false
@@ -913,7 +948,20 @@ struct LibraryView: View {
 
     var body: some View {
         NavigationStack {
-            TrackList(tracks: store.tracks)
+            List {
+                Section {
+                    NavigationLink { PlaylistsView() } label: { libraryRow("Playlists", "music.note.list") }
+                    NavigationLink { ArtistsView() } label: { libraryRow("Artists", "music.mic") }
+                    NavigationLink { AlbumsView() } label: { libraryRow("Albums", "square.stack.fill") }
+                    NavigationLink { SongsView() } label: { libraryRow("Songs", "music.note") }
+                    NavigationLink { FavoritesView() } label: { libraryRow("Favorites", "heart.fill") }
+                    NavigationLink { DownloadedView() } label: { libraryRow("Downloaded", "arrow.down.circle.fill") }
+                }
+                Section("Recently Added") {
+                    ForEach(store.tracks.prefix(10)) { t in TrackRow(track: t, queue: store.tracks) }
+                }
+            }
+            .listStyle(.plain)
                 .navigationTitle("Library")
                 .toolbar {
                     ToolbarItemGroup(placement: .topBarTrailing) {
@@ -939,6 +987,13 @@ struct LibraryView: View {
                     Text(importStatus ?? "")
                 }
         }
+    }
+
+    func libraryRow(_ title: String, _ icon: String) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: icon).foregroundStyle(Color(red: 0.98, green: 0.18, blue: 0.28)).frame(width: 28)
+            Text(title).font(.body)
+        }.padding(.vertical, 4)
     }
 
     func handleImport(_ result: Result<[URL], Error>, done: @escaping (String) -> Void) {
@@ -1081,6 +1136,40 @@ struct AddTrackView: View {
             }
             .ignoresSafeArea()
         }
+    }
+}
+
+struct SongsView: View {
+    @EnvironmentObject var store: MusicStore
+    var body: some View { TrackList(tracks: store.tracks).navigationTitle("Songs") }
+}
+struct DownloadedView: View {
+    @EnvironmentObject var store: MusicStore
+    var body: some View {
+        Group {
+            if store.tracks.filter(\.isLocal).isEmpty {
+                ContentUnavailableView("No downloads", systemImage: "arrow.down.circle",
+                    description: Text("Download songs to listen offline."))
+            } else { TrackList(tracks: store.tracks.filter(\.isLocal)) }
+        }.navigationTitle("Downloaded")
+    }
+}
+struct ArtistsView: View {
+    @EnvironmentObject var store: MusicStore
+    var artists: [String] { Array(Set(store.tracks.map(\.artist))).sorted() }
+    var body: some View {
+        List(artists, id: \.self) { artist in
+            NavigationLink(artist) { TrackList(tracks: store.tracks.filter { $0.artist == artist }).navigationTitle(artist) }
+        }.listStyle(.plain).navigationTitle("Artists")
+    }
+}
+struct AlbumsView: View {
+    @EnvironmentObject var store: MusicStore
+    var albums: [String] { Array(Set(store.tracks.compactMap(\.album))).sorted() }
+    var body: some View {
+        List(albums, id: \.self) { album in
+            NavigationLink(album) { TrackList(tracks: store.tracks.filter { $0.album == album }).navigationTitle(album) }
+        }.listStyle(.plain).navigationTitle("Albums")
     }
 }
 
@@ -1566,6 +1655,44 @@ struct SearchView: View {
     }
 }
 
+struct MarqueeText: View {
+    let text: String
+    var font: Font = .title2.bold()
+    @State private var offset: CGFloat = 0
+    var body: some View {
+        GeometryReader { geo in
+            let width = (text as NSString).size(withAttributes: [.font: UIFont.preferredFont(forTextStyle: .title2)]).width
+            if width <= geo.size.width {
+                Text(text).font(font).foregroundStyle(.white).lineLimit(1)
+                    .frame(width: geo.size.width, alignment: .leading)
+            } else {
+                Text(text).font(font).foregroundStyle(.white).lineLimit(1)
+                    .offset(x: offset)
+                    .onAppear {
+                        offset = 0
+                        withAnimation(.linear(duration: Double(width / 45)).delay(1.2).repeatForever(autoreverses: true)) {
+                            offset = -(width - geo.size.width + 12)
+                        }
+                    }
+            }
+        }.frame(height: 34).clipped()
+    }
+}
+
+struct VolumeSlider: UIViewRepresentable {
+    func makeUIView(context: Context) -> MPVolumeView {
+        let v = MPVolumeView(frame: .zero); v.showsRouteButton = false; return v
+    }
+    func updateUIView(_ v: MPVolumeView, context: Context) {}
+}
+struct RoutePicker: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let v = AVRoutePickerView(frame: .zero)
+        v.tintColor = .white; v.activeTintColor = .systemPink; return v
+    }
+    func updateUIView(_ v: AVRoutePickerView, context: Context) {}
+}
+
 struct YouTubePlayerView: UIViewRepresentable {
     @EnvironmentObject var player: Player
     let videoID: String
@@ -1695,8 +1822,9 @@ struct FullPlayer: View {
                     }
 
                     VStack(spacing: 4) {
-                        Text(t.title).font(.title2.bold()).foregroundStyle(.white).lineLimit(1)
-                        Text(t.artist).font(.title3).foregroundStyle(.white.opacity(0.75)).lineLimit(1)
+                        MarqueeText(text: t.title)
+                        MarqueeText(text: t.artist, font: .title3)
+                            .opacity(0.8)
                     }
 
                     Equalizer(playing: player.isPlaying, color: .white)
@@ -1748,6 +1876,11 @@ struct FullPlayer: View {
                     }
                     .foregroundStyle(.white)
 
+                    HStack(spacing: 12) {
+                        Image(systemName: "speaker.fill").foregroundStyle(.white.opacity(0.7))
+                        VolumeSlider().frame(height: 28)
+                        Image(systemName: "speaker.wave.3.fill").foregroundStyle(.white.opacity(0.7))
+                    }
                     HStack(spacing: 16) {
                         glassButton(icon: store.favorites.contains(t.id) ? "heart.fill" : "heart",
                                     active: store.favorites.contains(t.id)) {
@@ -1770,6 +1903,7 @@ struct FullPlayer: View {
                                 glassButton(icon: "arrow.down.circle.fill", active: false) { store.downloadTrack(t) }
                             }
                         }
+                        RoutePicker().frame(width: 54, height: 54).liquidGlass(radius: 27)
                         glassButton(icon: "list.bullet", active: showQueue) {
                             withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
                                 showQueue.toggle(); showLyrics = false
