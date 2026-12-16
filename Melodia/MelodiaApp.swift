@@ -581,6 +581,8 @@ final class Player: ObservableObject {
     weak var store: MusicStore?
     weak var webView: WKWebView?
     private var lastYTState = -2
+    private var wantPlaying = false
+    private var lastYTRetry = Date.distantPast
     private var ytSeekWork: DispatchWorkItem?
     var isYouTube: Bool { current?.youtubeID != nil }
 
@@ -694,6 +696,8 @@ final class Player: ObservableObject {
     }
 
     private func start(_ track: Track) {
+        wantPlaying = true
+        try? AVAudioSession.sharedInstance().setActive(true)
         if track.youtubeID != nil {
             avPlayer?.pause(); avPlayer = nil
             let sameSong = current?.youtubeID == track.youtubeID
@@ -714,8 +718,11 @@ final class Player: ObservableObject {
         progress = 0
         duration = 0
         avPlayer?.pause()
-        avPlayer = AVPlayer(url: url)
-        avPlayer?.play()
+        let item = AVPlayerItem(url: url)
+        item.preferredForwardBufferDuration = 2
+        avPlayer = AVPlayer(playerItem: item)
+        avPlayer?.automaticallyWaitsToMinimizeStalling = false
+        avPlayer?.playImmediately(atRate: 1.0)
         withAnimation(.spring(response: 0.45, dampingFraction: 0.8)) { isPlaying = true }
         store?.markPlayed(track)
         updateNowPlaying()
@@ -733,11 +740,19 @@ final class Player: ObservableObject {
         if time >= 0 { progress = time }
         let stateChanged = state != lastYTState
         lastYTState = state
+        // Autoplay watchdog: if the user tapped a song we must be
+        // singing. Some embedded loads land paused/cued on first tap;
+        // keep asking until it actually plays, no manual stop/start.
+        if wantPlaying && state != 1 && state != 0 &&
+            Date().timeIntervalSince(lastYTRetry) > 0.8 {
+            lastYTRetry = Date()
+            youtubeJS("if(window.melodiaPlayer&&window.melodiaPlayer.playVideo){window.melodiaPlayer.playVideo();}")
+        }
         switch state {
         case 1: // playing
             if !isPlaying { withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) { isPlaying = true } }
         case 2: // paused
-            if isPlaying { withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) { isPlaying = false } }
+            if !wantPlaying && isPlaying { withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) { isPlaying = false } }
         case 0: // ended
             next(auto: true)
             return
@@ -750,6 +765,7 @@ final class Player: ObservableObject {
     }
 
     func toggle() {
+        wantPlaying = !isPlaying
         if isYouTube {
             let cmd = isPlaying ? "pauseVideo" : "playVideo"
             youtubeJS("if(window.melodiaPlayer&&window.melodiaPlayer.\(cmd)){window.melodiaPlayer.\(cmd)();}")
@@ -758,7 +774,7 @@ final class Player: ObservableObject {
             return
         }
         guard avPlayer != nil else { return }
-        if isPlaying { avPlayer?.pause() } else { avPlayer?.play() }
+        if isPlaying { avPlayer?.pause() } else { avPlayer?.playImmediately(atRate: 1.0) }
         withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) { isPlaying.toggle() }
         updateNowPlaying()
     }
@@ -1764,14 +1780,25 @@ struct HomeView: View {
     // MARK: Loading & playback (everything plays inside Melodia)
 
     func loadHome() async {
-        async let t = YouTubeSearch.fetchSafe("top songs 2026 official audio", limit: 15)
-        async let r = YouTubeSearch.fetchSafe("Flenn Didine Canon 16 SDM Werenoi rap algérien français official audio", limit: 15)
-        async let raiFetch = YouTubeSearch.fetchSafe("Cheb Hasni Cheb Momo raï algérien official audio", limit: 15)
-        async let rec = YouTubeSearch.fetchSafe("Flenn Didine Canon 16 Cheb Hasni recommended official audio", limit: 15)
-        if trending.isEmpty { trending = await t }
-        if rapFR.isEmpty { rapFR = await r }
-        if rai.isEmpty { rai = await raiFetch }
-        if recommended.isEmpty { recommended = await rec }
+        // Sequential full-song shelves (parallel bursts get bot-checked
+        // on mobile networks), each backed by the rich catalog so Home
+        // is never empty.
+        if trending.isEmpty {
+            trending = await YouTubeSearch.fetchSafe("top songs 2026 official audio", limit: 15)
+            if trending.isEmpty { trending = await catalogSearch("top hits 2026").map { $0.asTrack() } }
+        }
+        if rapFR.isEmpty {
+            rapFR = await YouTubeSearch.fetchSafe("Flenn Didine Canon 16 SDM Werenoi rap algérien français official audio", limit: 15)
+            if rapFR.isEmpty { rapFR = await catalogSearch("Flenn SDM Werenoi").map { $0.asTrack() } }
+        }
+        if rai.isEmpty {
+            rai = await YouTubeSearch.fetchSafe("Cheb Hasni Cheb Momo raï algérien official audio", limit: 15)
+            if rai.isEmpty { rai = await catalogSearch("Cheb Hasni Cheb Momo").map { $0.asTrack() } }
+        }
+        if recommended.isEmpty {
+            recommended = await YouTubeSearch.fetchSafe("Flenn Didine Canon 16 Cheb Hasni recommended official audio", limit: 15)
+            if recommended.isEmpty { recommended = await catalogSearch("Didine Canon 16").map { $0.asTrack() } }
+        }
         if albums.isEmpty { albums = await catalogSearch("Flenn Didine Canon 16 SDM") }
         if artistCovers.isEmpty {
             for artist in favouriteArtists {
@@ -1784,16 +1811,7 @@ struct HomeView: View {
     }
 
     func catalogSearch(_ term: String) async -> [CatalogSong] {
-        var comps = URLComponents(string: "https://itunes.apple.com/search")!
-        comps.queryItems = [URLQueryItem(name: "term", value: term),
-                            URLQueryItem(name: "media", value: "music"),
-                            URLQueryItem(name: "entity", value: "song"),
-                            URLQueryItem(name: "limit", value: "15")]
-        guard let url = comps.url,
-              let (data, _) = try? await URLSession.shared.data(from: url),
-              let resp = try? JSONDecoder().decode(CatalogResponse.self, from: data)
-        else { return [] }
-        return resp.results
+        await CatalogAPI.search(term, limit: 15)
     }
 
     func playAlbumSong(_ song: CatalogSong) {
@@ -1803,6 +1821,9 @@ struct HomeView: View {
                 term: "\(song.artistName) \(song.trackName)", hints: hints),
                let first = results.first {
                 await MainActor.run { player.play(first, queue: results) }
+            } else {
+                let preview = song.asTrack()
+                await MainActor.run { player.play(preview, queue: [preview]) }
             }
         }
     }
@@ -1812,6 +1833,9 @@ struct HomeView: View {
             let results = await YouTubeSearch.fetchSafe("\(artist) official audio", limit: 15)
             if let first = results.first {
                 await MainActor.run { player.play(first, queue: results) }
+            } else if let song = await catalogSearch(artist).first {
+                let preview = song.asTrack()
+                await MainActor.run { player.play(preview, queue: [preview]) }
             }
         }
     }
@@ -2416,20 +2440,41 @@ enum YouTubeSearch {
     }
 
     static func fetch(_ term: String, limit: Int = 25) async throws -> [Track] {
+        // On some mobile networks YouTube answers the desktop page with a
+        // consent/bot shell containing no videoId at all. Try several
+        // legitimate page variants sequentially (never a parallel burst,
+        // which itself triggers bot checks) until one parses.
+        let variants: [(String, String, String, String)] = [
+            ("en", "US", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36", "en-US,en;q=0.9"),
+            ("fr", "DZ", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15", "fr-FR,fr;q=0.9,en;q=0.8"),
+            ("en", "GB", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36", "en-GB,en;q=0.9"),
+        ]
+        var lastError: Error = SearchError.noData
+        for (hl, gl, ua, lang) in variants {
+            do {
+                return try await fetchOnce(term, limit: limit, hl: hl, gl: gl, ua: ua, lang: lang)
+            } catch {
+                lastError = error
+                try? await Task.sleep(nanoseconds: 350_000_000)
+            }
+        }
+        throw lastError
+    }
+
+    private static func fetchOnce(_ term: String, limit: Int, hl: String, gl: String,
+                                  ua: String, lang: String) async throws -> [Track] {
         var comps = URLComponents(string: "https://www.youtube.com/results")!
         comps.queryItems = [URLQueryItem(name: "search_query", value: term),
-                            URLQueryItem(name: "hl", value: "en"),
-                            URLQueryItem(name: "gl", value: "US")]
+                            URLQueryItem(name: "hl", value: hl),
+                            URLQueryItem(name: "gl", value: gl)]
         var req = URLRequest(url: comps.url!)
         req.timeoutInterval = 20
         // A mobile User-Agent makes YouTube redirect to m.youtube.com, whose
-        // page contains no videoId JSON at all (verified: "Phobia audio"
-        // returned 0 results with an iPhone UA, 20 with a desktop UA).
-        // The desktop page carries the full search data we parse below.
-        req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36", forHTTPHeaderField: "User-Agent")
-        req.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
+        // page contains no videoId JSON at all (verified externally).
+        req.setValue(ua, forHTTPHeaderField: "User-Agent")
+        req.setValue(lang, forHTTPHeaderField: "Accept-Language")
         req.setValue("text/html,application/xhtml+xml", forHTTPHeaderField: "Accept")
-        req.setValue("CONSENT=YES+cb.20240101-00-p0.en+FX+000", forHTTPHeaderField: "Cookie")
+        req.setValue("CONSENT=YES+cb.20240101-00-p0.en+FX+000; SOCS=CAI", forHTTPHeaderField: "Cookie")
         let data: Data
         let response: URLResponse
         do {
@@ -2449,29 +2494,51 @@ enum YouTubeSearch {
                let v = try? JSONDecoder().decode(String.self, from: d) { return v }
             return raw
         }
-        // Primary: videoRenderer with runs title + owner/longByline channel.
-        // Fallback: simpleText title. Either may appear depending on layout.
+        func add(_ vid: String, _ title: String, _ artist: String) {
+            guard !seen.contains(vid), out.count < limit else { return }
+            seen.insert(vid)
+            out.append(Track(title: title, artist: artist,
+                             urlString: "https://www.youtube.com/watch?v=" + vid,
+                             hue: Double(abs(title.hashValue) % 100) / 100.0,
+                             artworkURLString: "https://i.ytimg.com/vi/" + vid + "/hqdefault.jpg",
+                             youtubeID: vid))
+        }
         let patterns = [
             #""videoId":"([A-Za-z0-9_-]{11})".*?"title":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)"\}\].*?"(?:ownerText|longBylineText)":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)""#,
             #""videoId":"([A-Za-z0-9_-]{11})".*?"title":\{"simpleText":"((?:[^"\\]|\\.)*)"\}.*?"(?:ownerText|longBylineText)":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)""#,
+            #""videoId":"([A-Za-z0-9_-]{11})".*?"title":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)""#,
+            #""videoId":"([A-Za-z0-9_-]{11})".*?"title":\{"simpleText":"((?:[^"\\]|\\.)*)""#,
         ]
+        let ns = html as NSString
         for pattern in patterns {
             guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
-            let ns = html as NSString
             for m in regex.matches(in: html, range: NSRange(location: 0, length: ns.length)) {
                 let vid = ns.substring(with: m.range(at: 1))
-                if seen.contains(vid) { continue }
-                seen.insert(vid)
                 let title = clean(ns.substring(with: m.range(at: 2)))
-                let artist = clean(ns.substring(with: m.range(at: 3)))
-                out.append(Track(title: title, artist: artist,
-                                 urlString: "https://www.youtube.com/watch?v=" + vid,
-                                 hue: Double(abs(title.hashValue) % 100) / 100.0,
-                                 artworkURLString: "https://i.ytimg.com/vi/" + vid + "/hqdefault.jpg",
-                                 youtubeID: vid))
+                let artist = m.numberOfRanges > 3 && m.range(at: 3).location != NSNotFound
+                    ? clean(ns.substring(with: m.range(at: 3))) : ""
+                add(vid, title, artist)
                 if out.count >= limit { break }
             }
-            if !out.isEmpty { break }
+            if out.count >= min(limit, 8) { break }
+        }
+        // Last resort: bare videoIds + oEmbed titles.
+        if out.isEmpty,
+           let regex = try? NSRegularExpression(pattern: #""videoId":"([A-Za-z0-9_-]{11})""#) {
+            var ids: [String] = []
+            for m in regex.matches(in: html, range: NSRange(location: 0, length: ns.length)) {
+                let vid = ns.substring(with: m.range(at: 1))
+                if !ids.contains(vid) { ids.append(vid) }
+                if ids.count >= 10 { break }
+            }
+            for vid in ids {
+                if let oe = URL(string: "https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=\(vid)&format=json"),
+                   let (d, _) = try? await URLSession.shared.data(from: oe),
+                   let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+                   let title = obj["title"] as? String {
+                    add(vid, title, obj["author_name"] as? String ?? "")
+                }
+            }
         }
         if out.isEmpty { throw SearchError.noData }
         return out
@@ -2486,18 +2553,18 @@ enum YouTubeSearch {
     static func smart(term: String,
                       hints: [(title: String, artist: String, artwork: String?)] = []) async throws -> [Track] {
         var queries: [(String, Int)] = [("\(term) official audio", 30),
-                                        (term, 20),
-                                        ("\(term) song", 10)]
-        for hint in hints.prefix(5) {
+                                        (term, 20)]
+        for hint in hints.prefix(3) {
             queries.append(("\(hint.artist) \(hint.title) official audio", 40))
         }
-        let batches: [(Int, [Track])] = await withTaskGroup(of: (Int, [Track]).self) { group in
-            for (q, weight) in queries {
-                group.addTask { (weight, (try? await fetch(q, limit: 20)) ?? []) }
+        // Sequential on purpose: parallel bursts get bot-checked on
+        // mobile networks and every query fails at once.
+        var batches: [(Int, [Track])] = []
+        for (q, weight) in queries {
+            if let tracks = try? await fetch(q, limit: 20), !tracks.isEmpty {
+                batches.append((weight, tracks))
             }
-            var collected: [(Int, [Track])] = []
-            for await batch in group { collected.append(batch) }
-            return collected
+            if batches.count >= 2 { break }
         }
         func norm(_ text: String) -> String {
             text.lowercased()
@@ -2560,9 +2627,10 @@ struct CatalogSong: Identifiable, Decodable {
     var previewUrl: String?
     var primaryGenreName: String?
     var releaseDate: String?
+    var largeArtwork: String? = nil
     var id: Int { trackId }
     var artworkLarge: String? {
-        artworkUrl100?.replacingOccurrences(of: "100x100bb", with: "600x600bb")
+        largeArtwork ?? artworkUrl100?.replacingOccurrences(of: "100x100bb", with: "600x600bb")
     }
     func asTrack() -> Track {
         Track(title: trackName, artist: artistName, urlString: previewUrl ?? "",
@@ -2573,6 +2641,90 @@ struct CatalogSong: Identifiable, Decodable {
 }
 
 struct CatalogResponse: Decodable { var results: [CatalogSong] }
+
+/// Spotify-scale catalog coverage from legitimate public catalogs.
+/// Spotify's own search API requires app credentials / user OAuth and
+/// its web search page ships no track data, so Melodia merges the two
+/// large public catalogs that need no account: Deezer and iTunes
+/// (several storefronts). Together they cover most of what Spotify
+/// lists, with real covers, albums and playable previews; tapping a
+/// result resolves and plays the full song inside Melodia.
+enum CatalogAPI {
+    struct DeezerResponse: Decodable {
+        struct Item: Decodable {
+            var id: Int; var title: String; var preview: String?
+            var artist: Artist; var album: Album
+            struct Artist: Decodable { var name: String }
+            struct Album: Decodable { var title: String?; var cover_xl: String?; var cover_big: String?; var cover_medium: String? }
+        }
+        var data: [Item]
+    }
+
+    static func search(_ term: String, limit: Int = 30) async -> [CatalogSong] {
+        async let deezer = deezerSearch(term, limit: limit)
+        async let itunes = itunesSearch(term, limit: limit)
+        let (d, i) = await (deezer, itunes)
+        func norm(_ t: String) -> String {
+            t.lowercased().folding(options: .diacriticInsensitive, locale: .current)
+                .components(separatedBy: CharacterSet.alphanumerics.inverted)
+                .filter { !$0.isEmpty }.joined(separator: " ")
+        }
+        let termNorm = norm(term)
+        var seen = Set<String>(); var merged: [(CatalogSong, Int)] = []
+        for (index, song) in (d + i).enumerated() {
+            let key = norm(song.trackName) + "|" + norm(song.artistName)
+            if seen.contains(key) { continue }
+            seen.insert(key)
+            var score = 100 - index
+            let title = norm(song.trackName), artist = norm(song.artistName)
+            if title == termNorm { score += 80 }
+            if title.contains(termNorm) { score += 40 }
+            if artist.contains(termNorm) { score += 30 }
+            for token in termNorm.split(separator: " ") {
+                if title.contains(token) { score += 6 }
+                if artist.contains(token) { score += 5 }
+            }
+            merged.append((song, score))
+        }
+        return merged.sorted { $0.1 > $1.1 }.map { $0.0 }
+    }
+
+    private static func deezerSearch(_ term: String, limit: Int) async -> [CatalogSong] {
+        var comps = URLComponents(string: "https://api.deezer.com/search")!
+        comps.queryItems = [URLQueryItem(name: "q", value: term),
+                            URLQueryItem(name: "limit", value: String(limit))]
+        guard let url = comps.url,
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              let resp = try? JSONDecoder().decode(DeezerResponse.self, from: data)
+        else { return [] }
+        return resp.data.map { item in
+            CatalogSong(trackId: -item.id, trackName: item.title, artistName: item.artist.name,
+                        collectionName: item.album.title,
+                        artworkUrl100: item.album.cover_medium ?? item.album.cover_big,
+                        previewUrl: item.preview, primaryGenreName: nil, releaseDate: nil,
+                        largeArtwork: item.album.cover_xl ?? item.album.cover_big)
+        }
+    }
+
+    private static func itunesSearch(_ term: String, limit: Int) async -> [CatalogSong] {
+        var all: [CatalogSong] = []
+        for country in ["DZ", "FR", "US"] {
+            var comps = URLComponents(string: "https://itunes.apple.com/search")!
+            comps.queryItems = [URLQueryItem(name: "term", value: term),
+                                URLQueryItem(name: "media", value: "music"),
+                                URLQueryItem(name: "entity", value: "song"),
+                                URLQueryItem(name: "country", value: country),
+                                URLQueryItem(name: "limit", value: String(limit))]
+            if let url = comps.url,
+               let (data, _) = try? await URLSession.shared.data(from: url),
+               let resp = try? JSONDecoder().decode(CatalogResponse.self, from: data) {
+                all += resp.results.filter { $0.previewUrl != nil }
+                if !all.isEmpty { break }
+            }
+        }
+        return all
+    }
+}
 
 struct SearchView: View {
     @EnvironmentObject var store: MusicStore
@@ -2617,8 +2769,7 @@ struct SearchView: View {
                 if scope == 3 {
                     TrackList(tracks: libraryResults)
                 } else if scope == 0 {
-                    fullList(tracks: youtube, emptyTitle: "Search any song", error: youtubeError, isSearching: youtubeSearching,
-                             footer: "Tap any song and it starts playing right here in Melodia. Offline download is for your files, MP3 links and Free Full songs.")
+                    songsList
                 } else if scope == 1 {
                     fullList(tracks: audius, emptyTitle: "Search free full songs", error: audiusError,
                              footer: "Full songs from Audius, a free music platform. Tap the download icon to save for offline listening.")
@@ -2696,11 +2847,70 @@ struct SearchView: View {
                let first = results.first {
                 await MainActor.run { player.play(first, queue: results) }
             } else {
-                await MainActor.run {
-                    query = "\(song.artistName) \(song.trackName)"
-                    scope = 0
+                // Full-song source unreachable right now: play the
+                // catalog preview immediately instead of doing nothing.
+                let preview = song.asTrack()
+                await MainActor.run { player.play(preview, queue: [preview]) }
+            }
+        }
+    }
+
+    /// Songs tab: full-song results when available; otherwise the rich
+    /// catalog itself (real covers/albums, playable) — never a dead
+    /// failure screen while songs are known.
+    @ViewBuilder var songsList: some View {
+        if query.trimmingCharacters(in: .whitespaces).isEmpty {
+            ContentUnavailableView("Search any song", systemImage: "magnifyingglass",
+                description: Text("Type a song or artist name."))
+        } else if youtube.isEmpty && catalog.isEmpty && (youtubeSearching || searching) {
+            ProgressView("Searching…").frame(maxHeight: .infinity)
+        } else if youtube.isEmpty && catalog.isEmpty {
+            ContentUnavailableView.search(text: query)
+        } else {
+            List {
+                if !youtube.isEmpty {
+                    Section {
+                        ForEach(youtube) { t in
+                            TrackRow(track: t, queue: youtube)
+                                .contextMenu {
+                                    Button { addFull(t) } label: { Label("Add to Library", systemImage: "plus") }
+                                }
+                        }
+                    } header: { Text("Songs") }
+                }
+                if !catalog.isEmpty {
+                    Section {
+                        ForEach(catalog) { song in
+                            Button { playSuggestion(song) } label: {
+                                HStack(spacing: 11) {
+                                    AsyncImage(url: song.artworkLarge.flatMap(URL.init)) { img in
+                                        img.resizable().scaledToFill()
+                                    } placeholder: {
+                                        LinearGradient(colors: [.pink, .purple],
+                                                       startPoint: .topLeading, endPoint: .bottomTrailing)
+                                    }
+                                    .frame(width: 44, height: 44)
+                                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(song.trackName).font(.system(size: 15, weight: .medium))
+                                            .foregroundStyle(.primary).lineLimit(1)
+                                        Text(song.collectionName.map { "\(song.artistName) • \($0)" } ?? song.artistName)
+                                            .font(.system(size: 13)).foregroundStyle(.secondary).lineLimit(1)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "play.circle.fill").foregroundStyle(.pink)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    } header: {
+                        Text(youtube.isEmpty ? "Songs" : "More Songs")
+                    } footer: {
+                        Text("Tap any song and it starts playing right here in Melodia.")
+                    }
                 }
             }
+            .listStyle(.plain)
         }
     }
 
@@ -2877,26 +3087,14 @@ struct SearchView: View {
     func searchCatalog() async {
         let term = query.trimmingCharacters(in: .whitespaces)
         guard !term.isEmpty else { catalog = []; return }
-        try? await Task.sleep(nanoseconds: 180_000_000)
+        try? await Task.sleep(nanoseconds: 150_000_000)
         if Task.isCancelled { return }
         searching = true
         defer { searching = false }
-        var comps = URLComponents(string: "https://itunes.apple.com/search")!
-        comps.queryItems = [
-            URLQueryItem(name: "term", value: term),
-            URLQueryItem(name: "media", value: "music"),
-            URLQueryItem(name: "entity", value: "song"),
-            URLQueryItem(name: "limit", value: "25"),
-        ]
-        do {
-            let (data, _) = try await URLSession.shared.data(from: comps.url!)
-            if Task.isCancelled { return }
-            catalog = try JSONDecoder().decode(CatalogResponse.self, from: data)
-                .results.filter { $0.previewUrl != nil }
-            searchError = nil
-        } catch {
-            if !Task.isCancelled { searchError = "Check your connection and try again." }
-        }
+        let results = await CatalogAPI.search(term)
+        if Task.isCancelled { return }
+        catalog = results
+        searchError = results.isEmpty ? "Check your connection and try again." : nil
     }
 }
 
@@ -3497,9 +3695,9 @@ struct YouTubePlayerView: UIViewRepresentable {
             playerVars:{autoplay:1,controls:0,disablekb:1,fs:0,modestbranding:1,
                         rel:0,playsinline:1,iv_load_policy:3},
             events:{
-              onReady:function(e){e.target.playVideo();report(1);
+              onReady:function(e){e.target.playVideo();[300,800,1500,2500,4000].forEach(function(ms){setTimeout(function(){try{if(e.target.getPlayerState()!=1)e.target.playVideo();}catch(err){}},ms);});report(-1);
                 setInterval(function(){report(e.target.getPlayerState());},500);},
-              onStateChange:function(e){report(e.data);}
+              onStateChange:function(e){report(e.data);if(e.data==5||e.data==-1){setTimeout(function(){try{e.target.playVideo();}catch(err){}},250);}}
             }});
           window.melodiaPlayer=melodiaPlayer;
         }
