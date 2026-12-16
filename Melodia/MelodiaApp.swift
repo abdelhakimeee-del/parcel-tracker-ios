@@ -477,22 +477,55 @@ final class Player: ObservableObject {
         ]
         if duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
         if let album = t.album { info[MPMediaItemPropertyAlbumTitle] = album }
-        if let artName = t.artworkFileName, let img = ArtworkCache.image(named: artName) {
-            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
+        // Artwork for lock screen / Control Center, in priority order:
+        // manually edited / embedded cover file, then remote cover
+        // (cached), then a generated Melodia cover so it is never blank.
+        var artwork: UIImage? = nil
+        if let artName = t.artworkFileName {
+            artwork = ArtworkCache.image(named: artName)
+        }
+        if artwork == nil, let urlStr = t.artworkURLString {
+            artwork = remoteArtworkCache[urlStr]
+        }
+        if artwork == nil { artwork = Self.generatedCover(for: t) }
+        if let artwork {
+            info[MPMediaItemPropertyArtwork] =
+                MPMediaItemArtwork(boundsSize: artwork.size) { _ in artwork }
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         MPNowPlayingInfoCenter.default().playbackState = isPlaying ? .playing : .paused
-        if let urlStr = t.artworkURLString, let url = URL(string: urlStr) {
+        // Fetch remote cover once, then refresh Now Playing with it.
+        if t.artworkFileName == nil, let urlStr = t.artworkURLString,
+           remoteArtworkCache[urlStr] == nil, let url = URL(string: urlStr) {
             Task {
                 if let (data, _) = try? await URLSession.shared.data(from: url),
-                   let img = UIImage(data: data), self.current?.id == t.id {
+                   let img = UIImage(data: data) {
                     await MainActor.run {
-                        var current = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? info
-                        current[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
-                        MPNowPlayingInfoCenter.default().nowPlayingInfo = current
+                        self.remoteArtworkCache[urlStr] = img
+                        if self.current?.id == t.id { self.updateNowPlaying() }
                     }
                 }
             }
+        }
+    }
+
+    /// Generated cover (gradient + note) when a song has no artwork.
+    static func generatedCover(for t: Track) -> UIImage {
+        let size = CGSize(width: 600, height: 600)
+        return UIGraphicsImageRenderer(size: size).image { ctx in
+            let colors = [UIColor(hue: CGFloat(t.hue), saturation: 0.75, brightness: 0.85, alpha: 1),
+                          UIColor(hue: CGFloat((t.hue + 0.16).truncatingRemainder(dividingBy: 1)),
+                                  saturation: 0.85, brightness: 0.45, alpha: 1)]
+            let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                      colors: colors.map { $0.cgColor } as CFArray,
+                                      locations: [0, 1])!
+            ctx.cgContext.drawLinearGradient(gradient, start: .zero,
+                                             end: CGPoint(x: size.width, y: size.height),
+                                             options: [])
+            let note = UIImage(systemName: "music.note",
+                               withConfiguration: UIImage.SymbolConfiguration(pointSize: 240, weight: .semibold))?
+                .withTintColor(.white, renderingMode: .alwaysOriginal)
+            note?.draw(in: CGRect(x: 180, y: 180, width: 240, height: 240))
         }
     }
 
@@ -507,6 +540,7 @@ final class Player: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + Double(minutes * 60), execute: work)
     }
     private var sleepWork: DispatchWorkItem?
+    private var remoteArtworkCache: [String: UIImage] = [:]
 
     func play(_ track: Track, queue: [Track]) {
         if UserDefaults.standard.bool(forKey: "melodia.offlineOnly"), track.localFileName == nil { return }
@@ -864,6 +898,7 @@ struct TrackList: View {
 
 struct EditTrackView: View {
     @EnvironmentObject var store: MusicStore
+    @EnvironmentObject var player: Player
     @Environment(\.dismiss) var dismiss
     let track: Track
     @State private var title = ""
@@ -1007,6 +1042,10 @@ struct EditTrackView: View {
         t.artworkFileName = artworkFileName
         t.artworkURLString = artworkURLString
         store.updateTrack(t)
+        if player.current?.id == t.id {
+            player.current = t
+            player.refreshNowPlaying()
+        }
         dismiss()
     }
 }
