@@ -1448,6 +1448,77 @@ enum YouTubeSearch {
         if out.isEmpty { throw SearchError.noData }
         return out
     }
+
+    /// Comprehensive song search: several YouTube phrasings in parallel,
+    /// plus catalog-guided lookups ("artist title official audio") so a
+    /// song known to the catalog is found full-length even when a plain
+    /// query ranks videos/talks above it. Results are merged, deduped and
+    /// ranked: exact title and official audio first, covers/karaoke/live
+    /// pushed down unless the user asked for them.
+    static func smart(term: String,
+                      hints: [(title: String, artist: String, artwork: String?)] = []) async throws -> [Track] {
+        var queries: [(String, Int)] = [("\(term) official audio", 30),
+                                        (term, 20),
+                                        ("\(term) song", 10)]
+        for hint in hints.prefix(5) {
+            queries.append(("\(hint.artist) \(hint.title) official audio", 40))
+        }
+        let batches: [(Int, [Track])] = await withTaskGroup(of: (Int, [Track]).self) { group in
+            for (q, weight) in queries {
+                group.addTask { (weight, (try? await fetch(q, limit: 20)) ?? []) }
+            }
+            var collected: [(Int, [Track])] = []
+            for await batch in group { collected.append(batch) }
+            return collected
+        }
+        func norm(_ text: String) -> String {
+            text.lowercased()
+                .folding(options: .diacriticInsensitive, locale: .current)
+                .components(separatedBy: CharacterSet.alphanumerics.inverted)
+                .filter { !$0.isEmpty }.joined(separator: " ")
+        }
+        let termNorm = norm(term)
+        let tokens = termNorm.split(separator: " ").map(String.init).filter { $0.count > 1 }
+        let penalties = ["karaoke", "instrumental", "cover", "reaction", "tutorial",
+                         "slowed", "sped up", "nightcore", "8d audio", "live session", "concert"]
+        var best: [String: (track: Track, score: Int)] = [:]
+        for (weight, tracks) in batches {
+            for (index, var track) in tracks.enumerated() {
+                let titleNorm = norm(track.title)
+                let artistNorm = norm(track.artist)
+                var score = weight + max(0, 20 - index)
+                if titleNorm == termNorm { score += 60 }
+                if titleNorm.contains(termNorm) { score += 35 }
+                for token in tokens {
+                    if titleNorm.contains(token) { score += 8 }
+                    if artistNorm.contains(token) { score += 6 }
+                }
+                if titleNorm.contains("official audio") || titleNorm.contains("audio officiel") { score += 25 }
+                if titleNorm.contains("official") || titleNorm.contains("officiel") { score += 12 }
+                if artistNorm.contains("official") || artistNorm.contains("officiel") || artistNorm.contains("vevo") { score += 10 }
+                for bad in penalties where titleNorm.contains(bad) && !termNorm.contains(bad) {
+                    score -= 30
+                }
+                // Enrich with catalog artwork / clean names on a match.
+                for hint in hints where norm(hint.title) == titleNorm
+                    || (titleNorm.contains(norm(hint.title)) && artistNorm.contains(norm(hint.artist))) {
+                    if let art = hint.artwork { track.artworkURLString = art }
+                    track.album = track.album ?? hint.artist
+                    score += 20
+                    break
+                }
+                let key = track.youtubeID ?? norm(track.title + track.artist)
+                if let existing = best[key] {
+                    if score > existing.score { best[key] = (track, score) }
+                } else {
+                    best[key] = (track, score)
+                }
+            }
+        }
+        let ranked = best.values.sorted { $0.score > $1.score }.map { $0.track }
+        if ranked.isEmpty { throw SearchError.noData }
+        return Array(ranked.prefix(30))
+    }
 }
 
 // MARK: - Real song search (iTunes Search API, official 30s previews)
@@ -1498,7 +1569,7 @@ struct SearchView: View {
         NavigationStack {
             VStack(spacing: 0) {
                 Picker("Scope", selection: $scope) {
-                    Text("YouTube").tag(0)
+                    Text("Songs").tag(0)
                     Text("Free Full").tag(1)
                     Text("Catalog").tag(2)
                     Text("Library").tag(3)
@@ -1510,8 +1581,8 @@ struct SearchView: View {
                 if scope == 3 {
                     TrackList(tracks: libraryResults)
                 } else if scope == 0 {
-                    fullList(tracks: youtube, emptyTitle: "Search YouTube", error: youtubeError, isSearching: youtubeSearching,
-                             footer: "Full songs play inside Melodia with the official YouTube player. YouTube does not allow downloading, so offline is for your files, MP3 links and Free Full songs.")
+                    fullList(tracks: youtube, emptyTitle: "Search any song", error: youtubeError, isSearching: youtubeSearching,
+                             footer: "Full songs from the artists, found across sources and played inside Melodia with the official YouTube player. Offline download is for your files, MP3 links and Free Full songs.")
                 } else if scope == 1 {
                     fullList(tracks: audius, emptyTitle: "Search free full songs",
                              footer: "Full songs from Audius, a free music platform. Tap the download icon to save for offline listening.")
@@ -1521,7 +1592,7 @@ struct SearchView: View {
             }
             .navigationTitle("Search")
             .searchable(text: $query, prompt: "Songs, artists, albums")
-            .task(id: query) { await searchYouTube(); await searchCatalog(); await searchAudius() }
+            .task(id: query) { await searchCatalog(); await searchYouTube(); await searchAudius() }
             .animation(.spring(response: 0.4, dampingFraction: 0.85), value: catalog.count)
         }
     }
@@ -1595,12 +1666,12 @@ struct SearchView: View {
     func searchYouTube() async {
         let term = query.trimmingCharacters(in: .whitespaces)
         guard !term.isEmpty else { youtube = []; youtubeError = nil; return }
-        try? await Task.sleep(nanoseconds: 350_000_000)
         if Task.isCancelled { return }
         youtubeSearching = true
         defer { youtubeSearching = false }
         do {
-            let results = try await YouTubeSearch.fetch(term + " audio")
+            let hints = catalog.prefix(6).map { (title: $0.trackName, artist: $0.artistName, artwork: $0.artworkLarge) }
+            let results = try await YouTubeSearch.smart(term: term, hints: hints)
             if !Task.isCancelled { youtube = results; youtubeError = nil }
         } catch {
             if !Task.isCancelled {
