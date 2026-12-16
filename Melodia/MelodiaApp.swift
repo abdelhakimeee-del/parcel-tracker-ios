@@ -3439,12 +3439,14 @@ struct FullPlayer: View {
                                 showLyrics = true
                             }
                             Spacer()
-                            VStack(spacing: 3) {
-                                RoutePicker().frame(width: 44, height: 34)
-                                Text("AirPlay").font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(.white.opacity(0.75))
+                            VStack(spacing: 5) {
+                                RoutePicker().frame(width: 44, height: 30)
+                                Text("AirPlay").font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(.white.opacity(0.85))
                             }
-                            .frame(width: 76)
+                            .frame(width: 84)
+                            .padding(.vertical, 9)
+                            .liquidGlass(radius: 999)
                             Spacer()
                             bottomButton(icon: "list.bullet", label: "Queue") {
                                 showQueue = true
@@ -3481,16 +3483,19 @@ struct FullPlayer: View {
 
     func bottomButton(icon: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 3) {
+            VStack(spacing: 5) {
                 Image(systemName: icon)
-                    .font(.system(size: 21, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.9))
-                    .frame(height: 34)
-                Text(label).font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.75))
+                    .font(.system(size: 21, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(height: 30)
+                    .shadow(color: .white.opacity(0.35), radius: 6)
+                Text(label).font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.85))
             }
-            .frame(width: 76)
-            .contentShape(Rectangle())
+            .frame(width: 84)
+            .padding(.vertical, 9)
+            .liquidGlass(radius: 999)
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
     }
