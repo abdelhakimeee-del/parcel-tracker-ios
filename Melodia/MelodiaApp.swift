@@ -3406,6 +3406,7 @@ struct DownloadView: View {
     @State private var quality = "High"
     @State private var errorText: String? = nil
     @State private var recentLinks: [String] = UserDefaults.standard.stringArray(forKey: "melodia.recentLinks") ?? []
+    @State private var savedToLibrary = false
 
     var activeDownloads: [Track] {
         store.tracks.filter { store.downloadProgress[$0.id] != nil }
@@ -3565,62 +3566,77 @@ struct DownloadView: View {
                         if let size = a.fileSize {
                             Text(fmtSize(size)).font(.caption2).foregroundStyle(.secondary)
                         }
-                        if a.downloadURLString != nil {
-                            Text(a.sourceFormat.uppercased())
-                                .font(.caption2.weight(.bold)).foregroundStyle(.green)
-                        }
-                    }
-                }
-                Spacer(minLength: 0)
+                        // Play first, Download directly under it — always both.
+            Button {
+                let t = analysisTrack(a)
+                player.play(t, queue: [t])
+            } label: {
+                Label("Play", systemImage: "play.circle.fill")
+                    .fontWeight(.semibold).frame(maxWidth: .infinity)
+                    .padding(.vertical, 4)
             }
-
-            if let note = a.note {
-                Text(note).font(.caption).foregroundStyle(.secondary)
-            }
+            .buttonStyle(.borderedProminent)
+            .tint(Color(red: 0.98, green: 0.18, blue: 0.28))
 
             if a.downloadURLString != nil {
                 TextField("Title", text: $editTitle).textFieldStyle(.roundedBorder)
                 TextField("Artist", text: $editArtist).textFieldStyle(.roundedBorder)
-                HStack {
-                    Picker("Format", selection: $format) {
-                        Text("Original (\(a.sourceFormat.uppercased()))").tag("Original")
-                        if a.sourceFormat != "m4a" { Text("M4A").tag("M4A") }
-                    }
-                    .pickerStyle(.segmented)
+                Picker("Format", selection: $format) {
+                    Text("Original (\(a.sourceFormat.uppercased()))").tag("Original")
+                    if a.sourceFormat != "m4a" { Text("M4A").tag("M4A") }
+                    if a.sourceFormat != "mp3" { Text("MP3").tag("MP3") }
                 }
-                if format == "M4A" {
-                    Picker("Quality", selection: $quality) {
-                        Text("Standard").tag("Standard")
-                        Text("High").tag("High")
-                        Text("Best").tag("Best")
-                    }
-                    .pickerStyle(.segmented)
+                .pickerStyle(.segmented)
+                Picker("Quality", selection: $quality) {
+                    Text("Standard").tag("Standard")
+                    Text("High").tag("High")
+                    Text("Best").tag("Best")
                 }
+                .pickerStyle(.segmented)
                 Button {
                     startDownload(a)
                 } label: {
-                    Label("Download to Songs", systemImage: "arrow.down.circle.fill")
-                        .fontWeight(.semibold).frame(maxWidth: .infinity)
+                    Label("Download", systemImage: "arrow.down.circle.fill")
+                        .fontWeight(.bold).frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(Color(red: 0.98, green: 0.18, blue: 0.28))
-            } else if let vid = a.youtubeID {
+                .tint(.green)
+                Text("Saves into Songs with its real cover, ready offline.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
                 Button {
-                    let t = Track(title: a.title, artist: a.artist,
-                                  urlString: "https://www.youtube.com/watch?v=\(vid)",
-                                  hue: Double(abs(a.title.hashValue) % 100) / 100.0,
-                                  album: a.album, artworkURLString: a.artworkURLString,
-                                  youtubeID: vid, genre: a.genre, year: a.year)
-                    player.play(t, queue: [t])
+                    _ = store.addCatalogTrack(analysisTrack(a))
+                    savedToLibrary = true
                 } label: {
-                    Label("Play in Melodia", systemImage: "play.circle.fill")
-                        .fontWeight(.semibold).frame(maxWidth: .infinity)
+                    Label(savedToLibrary ? "Saved to Library" : "Download",
+                          systemImage: savedToLibrary ? "checkmark.circle.fill" : "arrow.down.circle.fill")
+                        .fontWeight(.bold).frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(Color(red: 0.98, green: 0.18, blue: 0.28))
+                .tint(.green)
+                .disabled(savedToLibrary)
+                Text("This platform does not allow file downloading, so Download saves the song to your Library to play inside Melodia anytime.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
         .padding(16).liquidGlass(radius: 22)
+    }
+
+    func analysisTrack(_ a: LinkAnalysis) -> Track {
+        if let vid = a.youtubeID {
+            return Track(title: a.title, artist: a.artist,
+                         urlString: "https://www.youtube.com/watch?v=\(vid)",
+                         hue: Double(abs(a.title.hashValue) % 100) / 100.0,
+                         album: a.album, artworkURLString: a.artworkURLString,
+                         youtubeID: vid, genre: a.genre, year: a.year)
+        }
+        return Track(title: a.title, artist: a.artist,
+                     urlString: a.downloadURLString ?? "",
+                     hue: Double(abs(a.title.hashValue) % 100) / 100.0,
+                     album: a.album, artworkURLString: a.artworkURLString,
+                     genre: a.genre, year: a.year)
     }
 
     func analyze() async {
@@ -3632,6 +3648,7 @@ struct DownloadView: View {
         do {
             let a = try await LinkAnalyzer.analyze(raw)
             analysis = a
+            savedToLibrary = false
             editTitle = a.title
             editArtist = a.artist
             format = "Original"
