@@ -4210,13 +4210,12 @@ struct FullPlayer: View {
                                 showLyrics = true
                             }
                             Spacer()
-                            VStack(spacing: 5) {
-                                RoutePicker().frame(width: 44, height: 30)
-                                Text("AirPlay").font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(.white.opacity(0.85))
+                            HStack(spacing: 5) {
+                                RoutePicker().frame(width: 22, height: 20)
+                                Text("AirPlay").font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(.white.opacity(0.90))
                             }
-                            .frame(width: 84)
-                            .padding(.vertical, 9)
+                            .padding(.horizontal, 14).padding(.vertical, 8)
                             .liquidGlass(radius: 999)
                             Spacer()
                             bottomButton(icon: "list.bullet", label: "Queue") {
@@ -4254,16 +4253,14 @@ struct FullPlayer: View {
 
     func bottomButton(icon: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 5) {
+            HStack(spacing: 6) {
                 Image(systemName: icon)
-                    .font(.system(size: 21, weight: .semibold))
+                    .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(.white)
-                    .frame(height: 30)
-                Text(label).font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.85))
+                Text(label).font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.90))
             }
-            .frame(width: 84)
-            .padding(.vertical, 9)
+            .padding(.horizontal, 16).padding(.vertical, 9)
             .liquidGlass(radius: 999)
             .contentShape(Capsule())
         }
