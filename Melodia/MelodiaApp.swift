@@ -2082,8 +2082,6 @@ struct PlaylistDetail: View {
                 }
                 .ignoresSafeArea()
             }
-                }
-            }
             .sheet(isPresented: $showPicker) {
                 NavigationStack {
                     List(store.tracks) { t in
