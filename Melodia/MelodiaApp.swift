@@ -1092,6 +1092,8 @@ struct RootView: View {
     @State private var tab = 0
     @State private var showPlayer = false
     @State private var showSplash = true
+    @State private var tabCollapsed = false
+    @State private var expandWork: DispatchWorkItem? = nil
     @Namespace private var artworkNS
 
     var body: some View {
@@ -1106,29 +1108,91 @@ struct RootView: View {
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
-            TabView(selection: $tab) {
-                HomeView().tag(0)
-                    .tabItem { Label("Home", systemImage: "play.circle.fill") }
-                LibraryView().tag(1)
-                    .tabItem { Label("Library", systemImage: "music.note.list") }
-                NavigationStack { FavoritesView() }.tag(2)
-                    .tabItem { Label("Favorites", systemImage: "heart.fill") }
-                DownloadView().tag(4)
-                    .tabItem { Label("Download", systemImage: "arrow.down.circle.fill") }
-                SearchView().tag(3)
-                    .tabItem { Label("Search", systemImage: "magnifyingglass") }
+            Group {
+                switch tab {
+                case 0:
+                    HomeView(onScroll: { scrolling in
+                        if scrolling {
+                            expandWork?.cancel()
+                            if !tabCollapsed {
+                                withAnimation(.spring(response: 0.45, dampingFraction: 0.82)) {
+                                    tabCollapsed = true
+                                }
+                            }
+                            let work = DispatchWorkItem {
+                                withAnimation(.spring(response: 0.5, dampingFraction: 0.85)) {
+                                    tabCollapsed = false
+                                }
+                            }
+                            expandWork = work
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.4, execute: work)
+                        } else if tabCollapsed {
+                            expandWork?.cancel()
+                            withAnimation(.spring(response: 0.5, dampingFraction: 0.85)) {
+                                tabCollapsed = false
+                            }
+                        }
+                    })
+                case 1: LibraryView()
+                case 2: NavigationStack { FavoritesView() }
+                case 4: DownloadView()
+                default: SearchView()
+                }
             }
-            .animation(.spring(response: 0.4, dampingFraction: 0.85), value: tab)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if player.current != nil && !showPlayer {
-                MiniPlayer(namespace: artworkNS)
-                    .padding(.horizontal, 10)
-                    .padding(.bottom, 56)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                    .onTapGesture {
-                        withAnimation(.spring(response: 0.55, dampingFraction: 0.82)) { showPlayer = true }
+            VStack(spacing: tabCollapsed ? 6 : 10) {
+                if player.current != nil && !showPlayer {
+                    MiniPlayer(namespace: artworkNS)
+                        .padding(.horizontal, tabCollapsed ? 8 : 14)
+                        .scaleEffect(tabCollapsed ? 1.0 : 0.98)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .onTapGesture {
+                            withAnimation(.spring(response: 0.55, dampingFraction: 0.82)) { showPlayer = true }
+                        }
+                }
+                // Liquid Glass tab bar: shrinks to small icons while
+                // scrolling, springs back full when scrolling stops.
+                HStack(spacing: 0) {
+                    ForEach([(0, "Home", "play.circle.fill"),
+                             (1, "Library", "music.note.list"),
+                             (2, "Favorites", "heart.fill"),
+                             (4, "Download", "arrow.down.circle.fill"),
+                             (3, "Search", "magnifyingglass")], id: \.0) { tag, name, icon in
+                        Button {
+                            withAnimation(.spring(response: 0.45, dampingFraction: 0.82)) {
+                                tab = tag
+                                tabCollapsed = false
+                            }
+                        } label: {
+                            VStack(spacing: 2) {
+                                Image(systemName: icon)
+                                    .font(.system(size: tabCollapsed ? 17 : 21, weight: .semibold))
+                                if !tabCollapsed {
+                                    Text(name)
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .transition(.opacity.combined(with: .scale(scale: 0.7)))
+                                }
+                            }
+                            .foregroundStyle(tab == tag ? Color.pink : Color.primary.opacity(0.75))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, tabCollapsed ? 7 : 9)
+                            .background(
+                                Capsule().fill(tab == tag ? Color.primary.opacity(0.10) : Color.clear)
+                            )
+                            .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
                     }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .frame(maxWidth: tabCollapsed ? 300 : .infinity)
+                .liquidGlass(radius: 999)
+                .padding(.horizontal, tabCollapsed ? 40 : 14)
+                .animation(.spring(response: 0.45, dampingFraction: 0.82), value: tabCollapsed)
             }
+            .padding(.bottom, 8)
         }
         .overlay {
             if showSplash {
@@ -1557,6 +1621,7 @@ struct BigCard: View {
 // MARK: - Screens
 
 struct HomeView: View {
+    var onScroll: (Bool) -> Void = { _ in }
     @EnvironmentObject var store: MusicStore
     @EnvironmentObject var player: Player
     @State private var appeared = false
@@ -1604,6 +1669,13 @@ struct HomeView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
+                    GeometryReader { geo in
+                        Color.clear
+                            .onChange(of: geo.frame(in: .named("homeScroll")).minY) { _, y in
+                                onScroll(y < -60)
+                            }
+                    }
+                    .frame(height: 0)
                     // Top chips, Spotify-style content, Apple Music look.
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 9) {
@@ -1643,10 +1715,11 @@ struct HomeView: View {
                     }
                 }
                 .padding(20)
-                .padding(.bottom, 90)
+                .padding(.bottom, 150)
                 .opacity(appeared ? 1 : 0)
                 .offset(y: appeared ? 0 : 14)
             }
+            .coordinateSpace(name: "homeScroll")
             .navigationTitle("Melodia")
             .toolbar {
                 Button { showSettings = true } label: { Image(systemName: "gearshape.fill") }
@@ -3065,6 +3138,7 @@ struct SearchView: View {
                 if !catalog.isEmpty {
                     Section {
                         ForEach(catalog) { song in
+                            HStack(spacing: 11) {
                             Button { playSuggestion(song) } label: {
                                 HStack(spacing: 11) {
                                     AsyncImage(url: song.artworkLarge.flatMap(URL.init)) { img in
@@ -3083,6 +3157,9 @@ struct SearchView: View {
                                     }
                                     Spacer()
                                     Image(systemName: "play.circle.fill").foregroundStyle(.pink)
+                                }
+                            }
+                            .buttonStyle(.plain)
                                     Menu {
                                         Button { playSuggestion(song) } label: {
                                             Label("Play", systemImage: "play.fill")
@@ -3104,9 +3181,7 @@ struct SearchView: View {
                                             .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
-                                }
                             }
-                            .buttonStyle(.plain)
                         }
                     } header: {
                         Text(youtube.isEmpty ? "Songs" : "More Songs")
