@@ -1096,6 +1096,23 @@ struct RootView: View {
     @State private var expandWork: DispatchWorkItem? = nil
     @Namespace private var artworkNS
 
+    func tabIcon(_ tag: Int) -> String {
+        switch tag {
+        case 0: return "house.fill"
+        case 1: return "music.note.list"
+        case 2: return "heart.fill"
+        case 4: return "arrow.down.circle.fill"
+        default: return "magnifyingglass"
+        }
+    }
+
+    func expandTabs() {
+        expandWork?.cancel()
+        withAnimation(.spring(response: 0.5, dampingFraction: 0.82)) {
+            tabCollapsed = false
+        }
+    }
+
     var body: some View {
         ZStack(alignment: .bottom) {
             // Official embedded playback engine, kept behind Melodia's own
@@ -1141,58 +1158,96 @@ struct RootView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            VStack(spacing: tabCollapsed ? 6 : 10) {
-                if player.current != nil && !showPlayer {
-                    MiniPlayer(namespace: artworkNS)
-                        .padding(.horizontal, tabCollapsed ? 8 : 14)
-                        .scaleEffect(tabCollapsed ? 1.0 : 0.98)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                        .onTapGesture {
-                            withAnimation(.spring(response: 0.55, dampingFraction: 0.82)) { showPlayer = true }
+            // Apple Music behaviour, frame by frame from the video:
+            // expanded = mini-player pill above the full tab bar;
+            // scrolling collapses to ONE row — current tab in a glass
+            // circle, mini-player capsule in the middle, Search in a
+            // glass circle; middle tabs vanish. Tapping the collapsed
+            // row (or stopping / scrolling back up) expands it again.
+            Group {
+                if tabCollapsed {
+                    HStack(spacing: 10) {
+                        Button { expandTabs() } label: {
+                            Image(systemName: tabIcon(tab))
+                                .font(.system(size: 20, weight: .semibold))
+                                .foregroundStyle(.pink)
+                                .frame(width: 52, height: 52)
+                                .liquidGlass(radius: 999)
+                                .contentShape(Circle())
                         }
-                }
-                // Liquid Glass tab bar: shrinks to small icons while
-                // scrolling, springs back full when scrolling stops.
-                HStack(spacing: 0) {
-                    ForEach([(0, "Home", "play.circle.fill"),
-                             (1, "Library", "music.note.list"),
-                             (2, "Favorites", "heart.fill"),
-                             (4, "Download", "arrow.down.circle.fill"),
-                             (3, "Search", "magnifyingglass")], id: \.0) { tag, name, icon in
+                        .buttonStyle(.plain)
+                        if player.current != nil && !showPlayer {
+                            MiniPlayer(namespace: artworkNS)
+                                .onTapGesture {
+                                    withAnimation(.spring(response: 0.55, dampingFraction: 0.82)) { showPlayer = true }
+                                }
+                        } else {
+                            Spacer()
+                        }
                         Button {
-                            withAnimation(.spring(response: 0.45, dampingFraction: 0.82)) {
-                                tab = tag
-                                tabCollapsed = false
-                            }
-                        } label: {
-                            VStack(spacing: 2) {
-                                Image(systemName: icon)
-                                    .font(.system(size: tabCollapsed ? 17 : 21, weight: .semibold))
-                                if !tabCollapsed {
-                                    Text(name)
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .transition(.opacity.combined(with: .scale(scale: 0.7)))
+                            if tab == 3 { expandTabs() }
+                            else {
+                                withAnimation(.spring(response: 0.45, dampingFraction: 0.82)) {
+                                    tab = 3; tabCollapsed = false
                                 }
                             }
-                            .foregroundStyle(tab == tag ? Color.pink : Color.primary.opacity(0.75))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, tabCollapsed ? 7 : 9)
-                            .background(
-                                Capsule().fill(tab == tag ? Color.primary.opacity(0.10) : Color.clear)
-                            )
-                            .contentShape(Capsule())
+                        } label: {
+                            Image(systemName: tab == 3 ? "house.fill" : "magnifyingglass")
+                                .font(.system(size: 19, weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .frame(width: 52, height: 52)
+                                .liquidGlass(radius: 999)
+                                .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
                     }
+                    .padding(.horizontal, 14)
+                    .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .bottom)))
+                } else {
+                    VStack(spacing: 10) {
+                        if player.current != nil && !showPlayer {
+                            MiniPlayer(namespace: artworkNS)
+                                .padding(.horizontal, 14)
+                                .transition(.move(edge: .bottom).combined(with: .opacity))
+                                .onTapGesture {
+                                    withAnimation(.spring(response: 0.55, dampingFraction: 0.82)) { showPlayer = true }
+                                }
+                        }
+                        HStack(spacing: 0) {
+                            ForEach([(0, "Home", "play.circle.fill"),
+                                     (1, "Library", "music.note.list"),
+                                     (2, "Favorites", "heart.fill"),
+                                     (4, "Download", "arrow.down.circle.fill"),
+                                     (3, "Search", "magnifyingglass")], id: \.0) { tag, name, icon in
+                                Button {
+                                    withAnimation(.spring(response: 0.45, dampingFraction: 0.82)) {
+                                        tab = tag
+                                    }
+                                } label: {
+                                    VStack(spacing: 2) {
+                                        Image(systemName: icon)
+                                            .font(.system(size: 21, weight: .semibold))
+                                        Text(name)
+                                            .font(.system(size: 10, weight: .semibold))
+                                    }
+                                    .foregroundStyle(tab == tag ? Color.pink : Color.primary.opacity(0.75))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 9)
+                                    .background(Capsule().fill(tab == tag ? Color.primary.opacity(0.10) : Color.clear))
+                                    .contentShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .liquidGlass(radius: 999)
+                        .padding(.horizontal, 14)
+                    }
+                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)))
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .frame(maxWidth: tabCollapsed ? 300 : .infinity)
-                .liquidGlass(radius: 999)
-                .padding(.horizontal, tabCollapsed ? 40 : 14)
-                .animation(.spring(response: 0.45, dampingFraction: 0.82), value: tabCollapsed)
             }
             .padding(.bottom, 8)
+            .animation(.spring(response: 0.5, dampingFraction: 0.82), value: tabCollapsed)
         }
         .overlay {
             if showSplash {
