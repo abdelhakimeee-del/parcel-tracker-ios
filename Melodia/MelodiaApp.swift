@@ -1,5 +1,7 @@
 import SwiftUI
 import AVFoundation
+import UniformTypeIdentifiers
+import UIKit
 
 // MARK: - Models
 
@@ -11,6 +13,19 @@ struct Track: Identifiable, Codable, Equatable, Hashable {
     var lyrics: String = ""
     var isExample: Bool = false
     var hue: Double = 0.95
+    // Local import (optional so old saved snapshots still decode)
+    var localFileName: String? = nil
+    var artworkFileName: String? = nil
+    var fileSize: Int64? = nil
+
+    var isLocal: Bool { localFileName != nil }
+
+    var playbackURL: URL? {
+        if let localFileName {
+            return MusicStore.musicDirectory.appendingPathComponent(localFileName)
+        }
+        return URL(string: urlString)
+    }
 }
 
 struct Playlist: Identifiable, Codable, Equatable {
@@ -59,7 +74,7 @@ final class MusicStore: ObservableObject {
         Track(title: "Melodia Example \(i)",
               artist: "SoundHelix — مثال مجاني",
               urlString: "https://www.soundhelix.com/examples/mp3/SoundHelix-Song-\(i).mp3",
-              lyrics: "مثال مجاني للتجربة.\nأضف أغانيك برابط MP3 مباشر\nوستظهر كلماتها هنا إن أدخلتها.",
+              lyrics: "مثال مجاني للتجربة.\nأضف أغانيك من الملفات (Files)\nأو برابط MP3 مباشر من المكتبة.",
               isExample: true,
               hue: Double(i) / 7.0)
     }
@@ -98,6 +113,92 @@ final class MusicStore: ObservableObject {
         playCounts[t.id.uuidString, default: 0] += 1
     }
 
+    static var musicDirectory: URL {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let dir = docs.appendingPathComponent("Music", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    /// Import audio files picked from the Files app. Copies them into
+    /// Documents/Music so they survive relaunch, extracts title/artist/artwork,
+    /// and skips duplicates (same filename + size already imported).
+    func importFiles(_ urls: [URL]) async -> (added: Int, skipped: Int) {
+        var added: [Track] = []
+        var skipped = 0
+        let fm = FileManager.default
+        for src in urls {
+            let scoped = src.startAccessingSecurityScopedResource()
+            defer { if scoped { src.stopAccessingSecurityScopedResource() } }
+
+            let originalName = src.lastPathComponent
+            let size = (try? fm.attributesOfItem(atPath: src.path)[.size] as? NSNumber)?.int64Value ?? 0
+
+            // Duplicate guard: same filename + size already in the library.
+            if tracks.contains(where: { $0.localFileName == originalName && $0.fileSize == size }) ||
+               added.contains(where: { $0.localFileName == originalName && $0.fileSize == size }) {
+                skipped += 1
+                continue
+            }
+
+            // Pick a free destination name (same name, different size -> suffix).
+            var destName = originalName
+            var counter = 2
+            var duplicateOnDisk = false
+            while fm.fileExists(atPath: MusicStore.musicDirectory.appendingPathComponent(destName).path) {
+                let existingSize = (try? fm.attributesOfItem(
+                    atPath: MusicStore.musicDirectory.appendingPathComponent(destName).path)[.size] as? NSNumber)?.int64Value
+                if existingSize == size { duplicateOnDisk = true; break }
+                let base = (originalName as NSString).deletingPathExtension
+                let ext = (originalName as NSString).pathExtension
+                destName = ext.isEmpty ? "\(base)-\(counter)" : "\(base)-\(counter).\(ext)"
+                counter += 1
+            }
+            if duplicateOnDisk { skipped += 1; continue }
+            let dest = MusicStore.musicDirectory.appendingPathComponent(destName)
+            do {
+                try fm.copyItem(at: src, to: dest)
+            } catch {
+                skipped += 1
+                continue
+            }
+
+            // Metadata from the copied file (no security scope needed anymore).
+            var title = (originalName as NSString).deletingPathExtension
+            var artist = "فنان غير معروف"
+            var artworkName: String? = nil
+            let asset = AVURLAsset(url: dest)
+            if let items = try? await asset.load(.commonMetadata) {
+                for item in items {
+                    switch item.commonKey {
+                    case .commonKeyTitle:
+                        if let v = try? await item.load(.stringValue), !v.isEmpty { title = v }
+                    case .commonKeyArtist:
+                        if let v = try? await item.load(.stringValue), !v.isEmpty { artist = v }
+                    case .commonKeyArtwork:
+                        if let data = try? await item.load(.dataValue), !data.isEmpty {
+                            let name = (destName as NSString).deletingPathExtension + ".artwork.jpg"
+                            if (try? data.write(to: MusicStore.musicDirectory.appendingPathComponent(name))) != nil {
+                                artworkName = name
+                            }
+                        }
+                    default:
+                        break
+                    }
+                }
+            }
+
+            let hue = Double(abs(title.hashValue) % 100) / 100.0
+            added.append(Track(title: title, artist: artist, urlString: "",
+                               hue: hue, localFileName: destName,
+                               artworkFileName: artworkName, fileSize: size))
+        }
+        if !added.isEmpty {
+            tracks.insert(contentsOf: added, at: 0)
+        }
+        return (added.count, skipped)
+    }
+
     func addTrack(title: String, artist: String, url: String, lyrics: String) {
         let hue = Double(abs(title.hashValue) % 100) / 100.0
         tracks.insert(Track(title: title, artist: artist.isEmpty ? "فنان غير معروف" : artist,
@@ -105,6 +206,14 @@ final class MusicStore: ObservableObject {
     }
 
     func deleteTrack(_ t: Track) {
+        if let name = t.localFileName {
+            try? FileManager.default.removeItem(
+                at: MusicStore.musicDirectory.appendingPathComponent(name))
+        }
+        if let art = t.artworkFileName {
+            try? FileManager.default.removeItem(
+                at: MusicStore.musicDirectory.appendingPathComponent(art))
+        }
         tracks.removeAll { $0.id == t.id }
         favorites.remove(t.id)
         recent.removeAll { $0 == t.id }
@@ -143,7 +252,7 @@ final class Player: ObservableObject {
     }
 
     private func start(_ track: Track) {
-        guard let url = URL(string: track.urlString) else { return }
+        guard let url = track.playbackURL else { return }
         current = track
         progress = 0
         duration = 0
@@ -224,6 +333,17 @@ extension View {
     func liquidGlass(radius: CGFloat = 20) -> some View { modifier(GlassCard(radius: radius)) }
 }
 
+enum ArtworkCache {
+    static let cache = NSCache<NSString, UIImage>()
+    static func image(named name: String) -> UIImage? {
+        if let hit = cache.object(forKey: name as NSString) { return hit }
+        let path = MusicStore.musicDirectory.appendingPathComponent(name).path
+        guard let img = UIImage(contentsOfFile: path) else { return nil }
+        cache.setObject(img, forKey: name as NSString)
+        return img
+    }
+}
+
 struct Artwork: View {
     let track: Track
     var size: CGFloat = 52
@@ -232,6 +352,13 @@ struct Artwork: View {
 
     var body: some View {
         ZStack {
+            if let artName = track.artworkFileName, let cover = ArtworkCache.image(named: artName) {
+                Image(uiImage: cover)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: size, height: size)
+                    .clipped()
+            } else {
             LinearGradient(colors: [Color(hue: track.hue, saturation: 0.75, brightness: 0.95),
                                     Color(hue: (track.hue + 0.14).truncatingRemainder(dividingBy: 1),
                                           saturation: 0.85, brightness: 0.6)],
@@ -240,6 +367,7 @@ struct Artwork: View {
                 .font(.system(size: size * 0.42, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.92))
                 .shadow(color: .black.opacity(0.25), radius: 4, y: 2)
+            }
             LinearGradient(colors: [.white.opacity(0.28), .clear],
                            startPoint: .top, endPoint: .center)
         }
@@ -261,7 +389,7 @@ struct Equalizer: View {
     var playing: Bool
     var color: Color = .pink
     var body: some View {
-        TimelineView(.animation(minimumInterval: 0.12)) { ctx in
+        TimelineView(.animation(minimumInterval: 1.0/60.0)) { ctx in
             HStack(alignment: .bottom, spacing: 2.5) {
                 ForEach(0..<5, id: \.self) { i in
                     let t = ctx.date.timeIntervalSinceReferenceDate
@@ -356,6 +484,8 @@ struct TrackRow: View {
                 Text(track.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                 if track.isExample {
                     Text("مثال مجاني").font(.caption2.weight(.semibold)).foregroundStyle(.pink)
+                } else if track.isLocal {
+                    Text("من ملفاتك").font(.caption2.weight(.semibold)).foregroundStyle(.pink)
                 }
             }
             Spacer()
@@ -465,7 +595,7 @@ struct HomeView: View {
                     }
 
                     sectionTitle("مقترح لك")
-                    Text("SDM • Werenoi • TIF • Central Cee — أضف أغانيهم برابط MP3 من المكتبة")
+                    Text("SDM • Werenoi • TIF • Central Cee — أضف أغانيهم من الملفات (Files) أو برابط MP3 من المكتبة")
                         .font(.subheadline).foregroundStyle(.secondary)
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 16) {
@@ -498,16 +628,67 @@ struct HomeView: View {
 struct LibraryView: View {
     @EnvironmentObject var store: MusicStore
     @State private var showAdd = false
+    @State private var showImporter = false
+    @State private var importStatus: String? = nil
 
     var body: some View {
         NavigationStack {
             TrackList(tracks: store.tracks)
                 .navigationTitle("المكتبة")
                 .toolbar {
-                    Button { showAdd = true } label: { Image(systemName: "plus.circle.fill") }
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        Button { showImporter = true } label: {
+                            Image(systemName: "folder.badge.plus")
+                        }
+                        Button { showAdd = true } label: { Image(systemName: "plus.circle.fill") }
+                    }
                 }
                 .sheet(isPresented: $showAdd) { AddTrackView().environmentObject(store) }
+                .fileImporter(isPresented: $showImporter,
+                              allowedContentTypes: AudioImport.types,
+                              allowsMultipleSelection: true) { result in
+                    handleImport(result) { importStatus = $0 }
+                }
+                .alert("الاستيراد من الملفات", isPresented: Binding(
+                    get: { importStatus != nil },
+                    set: { if !$0 { importStatus = nil } })) {
+                    Button("حسناً", role: .cancel) { importStatus = nil }
+                } message: {
+                    Text(importStatus ?? "")
+                }
         }
+    }
+
+    func handleImport(_ result: Result<[URL], Error>, done: @escaping (String) -> Void) {
+        switch result {
+        case .success(let urls) where !urls.isEmpty:
+            Task {
+                let r = await store.importFiles(urls)
+                await MainActor.run {
+                    if r.added > 0 && r.skipped == 0 {
+                        done("تمت إضافة \(r.added) أغنية من ملفاتك 🎵")
+                    } else if r.added > 0 {
+                        done("أُضيفت \(r.added) أغنية، وتُخطّيت \(r.skipped) (موجودة أصلاً أو تعذّرت قراءتها).")
+                    } else {
+                        done("لم تُضف أي أغنية — الملفات موجودة أصلاً أو تعذّرت قراءتها.")
+                    }
+                }
+            }
+        case .failure:
+            done("تعذّر فتح الملفات. حاول مرة أخرى.")
+        default:
+            break
+        }
+    }
+}
+
+enum AudioImport {
+    static var types: [UTType] {
+        var list: [UTType] = [.audio]
+        for ext in ["mp3", "m4a", "aac", "wav", "flac", "aiff", "caf"] {
+            if let t = UTType(filenameExtension: ext) { list.append(t) }
+        }
+        return list
     }
 }
 
@@ -518,11 +699,40 @@ struct AddTrackView: View {
     @State private var artist = ""
     @State private var url = ""
     @State private var lyrics = ""
+    @State private var showImporter = false
+    @State private var importing = false
+    @State private var importStatus: String? = nil
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("الأغنية") {
+                Section {
+                    Button {
+                        showImporter = true
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "folder.badge.plus")
+                                .font(.title2)
+                                .foregroundStyle(.pink)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("استيراد من الملفات (Files)")
+                                    .font(.headline).foregroundStyle(.primary)
+                                Text("اختر أغنية أو عدة أغانٍ من هاتفك — MP3 / M4A / WAV / FLAC")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if importing { ProgressView() }
+                        }
+                        .padding(.vertical, 6)
+                    }
+                    .disabled(importing)
+                    if let importStatus {
+                        Text(importStatus).font(.subheadline).foregroundStyle(.pink)
+                    }
+                } footer: {
+                    Text("تُنسخ الأغاني داخل Melodia وتبقى حتى بعد إغلاق التطبيق، وتُقرأ أسماؤها وأغلفتها تلقائياً.")
+                }
+                Section("أو برابط MP3 مباشر") {
                     TextField("العنوان", text: $title)
                     TextField("الفنان", text: $artist)
                     TextField("رابط MP3 مباشر", text: $url)
@@ -549,6 +759,32 @@ struct AddTrackView: View {
         }
         .presentationDetents([.medium, .large])
         .presentationBackground(.ultraThinMaterial)
+        .fileImporter(isPresented: $showImporter,
+                      allowedContentTypes: AudioImport.types,
+                      allowsMultipleSelection: true) { result in
+            switch result {
+            case .success(let urls) where !urls.isEmpty:
+                importing = true
+                importStatus = nil
+                Task {
+                    let r = await store.importFiles(urls)
+                    await MainActor.run {
+                        importing = false
+                        if r.added > 0 && r.skipped == 0 {
+                            dismiss()
+                        } else if r.added > 0 {
+                            importStatus = "أُضيفت \(r.added) أغنية، وتُخطّيت \(r.skipped) (موجودة أصلاً أو تعذّرت قراءتها)."
+                        } else {
+                            importStatus = "لم تُضف أي أغنية — الملفات موجودة أصلاً أو تعذّرت قراءتها."
+                        }
+                    }
+                }
+            case .failure:
+                importStatus = "تعذّر فتح الملفات. حاول مرة أخرى."
+            default:
+                break
+            }
+        }
     }
 }
 
@@ -742,7 +978,7 @@ struct FullPlayer: View {
         ZStack {
             // Living artwork-colour background
             if let t = player.current {
-                TimelineView(.animation(minimumInterval: 0.08)) { ctx in
+                TimelineView(.animation(minimumInterval: 1.0/60.0)) { ctx in
                     let time = ctx.date.timeIntervalSinceReferenceDate
                     ZStack {
                         LinearGradient(
@@ -753,9 +989,9 @@ struct FullPlayer: View {
                             startPoint: UnitPoint(x: 0.5 + 0.35 * sin(time * 0.25), y: 0),
                             endPoint: UnitPoint(x: 0.5 + 0.35 * cos(time * 0.2), y: 1))
                         Circle()
-                            .fill(Color(hue: t.hue, saturation: 0.9, brightness: 0.9).opacity(0.35))
-                            .frame(width: 340, height: 340)
-                            .blur(radius: 70)
+                            .fill(RadialGradient(colors: [Color(hue: t.hue, saturation: 0.9, brightness: 0.9).opacity(0.35), .clear],
+                                                 center: .center, startRadius: 0, endRadius: 220))
+                            .frame(width: 440, height: 440)
                             .offset(x: 90 * sin(time * 0.4), y: -190 + 40 * cos(time * 0.3))
                     }
                 }
