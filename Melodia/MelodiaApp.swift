@@ -1096,6 +1096,18 @@ struct RootView: View {
     @State private var expandWork: DispatchWorkItem? = nil
     @Namespace private var artworkNS
 
+    struct TabItem: Identifiable {
+        let tag: Int; let name: String; let icon: String
+        var id: Int { tag }
+    }
+    var tabItems: [TabItem] {
+        [TabItem(tag: 0, name: "Home", icon: "play.circle.fill"),
+         TabItem(tag: 1, name: "Library", icon: "music.note.list"),
+         TabItem(tag: 2, name: "Favorites", icon: "heart.fill"),
+         TabItem(tag: 4, name: "Download", icon: "arrow.down.circle.fill"),
+         TabItem(tag: 3, name: "Search", icon: "magnifyingglass")]
+    }
+
     func tabIcon(_ tag: Int) -> String {
         switch tag {
         case 0: return "house.fill"
@@ -1214,11 +1226,10 @@ struct RootView: View {
                                 }
                         }
                         HStack(spacing: 0) {
-                            ForEach([(0, "Home", "play.circle.fill"),
-                                     (1, "Library", "music.note.list"),
-                                     (2, "Favorites", "heart.fill"),
-                                     (4, "Download", "arrow.down.circle.fill"),
-                                     (3, "Search", "magnifyingglass")], id: \.0) { tag, name, icon in
+                            ForEach(tabItems) { item in
+                                let tag = item.tag
+                                let name = item.name
+                                let icon = item.icon
                                 Button {
                                     withAnimation(.spring(response: 0.45, dampingFraction: 0.82)) {
                                         tab = tag
