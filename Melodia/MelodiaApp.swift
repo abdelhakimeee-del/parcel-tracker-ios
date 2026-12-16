@@ -1865,30 +1865,78 @@ struct MiniPlayer: View {
     @EnvironmentObject var store: MusicStore
     var namespace: Namespace.ID
 
+    /// Red dotted equalizer, as in the reference screenshot.
+    var redDots: some View {
+        TimelineView(.animation(minimumInterval: 1.0/60.0)) { ctx in
+            let t = ctx.date.timeIntervalSinceReferenceDate
+            HStack(alignment: .center, spacing: 3) {
+                ForEach(0..<4, id: \.self) { i in
+                    VStack(spacing: 2.5) {
+                        ForEach(0..<3, id: \.self) { row in
+                            let phase = player.isPlaying
+                                ? 0.35 + 0.65 * abs(sin(t * 4.2 + Double(i) * 1.3 + Double(row) * 0.7))
+                                : 0.3
+                            Circle()
+                                .fill(Color(red: 0.98, green: 0.18, blue: 0.28).opacity(phase))
+                                .frame(width: 3.5, height: 3.5)
+                        }
+                    }
+                    .offset(y: player.isPlaying ? CGFloat(sin(t * 4.2 + Double(i) * 1.3)) * 2.5 : 0)
+                }
+            }
+            .frame(width: 30, height: 22)
+        }
+    }
+
     var body: some View {
         if let t = player.current {
             HStack(spacing: 12) {
-                Artwork(track: t, size: 46, playing: player.isPlaying)
+                Artwork(track: t, size: 48, playing: player.isPlaying)
                     .matchedGeometryEffect(id: "artwork", in: namespace)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(t.title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                    Text(t.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(t.title)
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Text(t.artist)
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.55))
+                        .lineLimit(1)
                 }
-                Spacer()
-                Equalizer(playing: player.isPlaying)
+                Spacer(minLength: 4)
+                redDots
                 Button { player.toggle() } label: {
                     Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.title3)
+                        .font(.system(size: 24, weight: .semibold))
+                        .foregroundStyle(.white)
                         .contentTransition(.symbolEffect(.replace))
+                        .frame(width: 36, height: 44)
                 }
                 Button { player.next() } label: {
-                    Image(systemName: "forward.fill").font(.title3)
+                    Image(systemName: "forward.fill")
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 36, height: 44)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .liquidGlass(radius: 18)
-            .foregroundStyle(.primary)
+            .padding(.leading, 10)
+            .padding(.trailing, 14)
+            .padding(.vertical, 9)
+            .background(
+                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                    .fill(.ultraThinMaterial)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 28, style: .continuous)
+                            .fill(Color.black.opacity(0.55))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 28, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.28), lineWidth: 0.8)
+                    )
+                    .shadow(color: .black.opacity(0.45), radius: 18, y: 8)
+            )
+            .environment(\.colorScheme, .dark)
         }
     }
 }
