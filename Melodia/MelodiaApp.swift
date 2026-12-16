@@ -2070,6 +2070,8 @@ struct FullPlayer: View {
     @State private var showQueue = false
     @State private var dragOffset: CGFloat = 0
     @State private var appeared = false
+    @State private var fetchedLyrics: String? = nil
+    @State private var lyricsLoading = false
 
     func fmt(_ s: Double) -> String {
         guard s.isFinite else { return "0:00" }
@@ -2077,212 +2079,303 @@ struct FullPlayer: View {
     }
 
     var body: some View {
-        ZStack {
-            // Living artwork-colour background
-            if let t = player.current {
-                TimelineView(.animation(minimumInterval: 1.0/60.0)) { ctx in
-                    let time = ctx.date.timeIntervalSinceReferenceDate
-                    ZStack {
-                        LinearGradient(
-                            colors: [Color(hue: t.hue, saturation: 0.65, brightness: 0.55),
-                                     Color(hue: (t.hue + 0.18).truncatingRemainder(dividingBy: 1),
-                                           saturation: 0.8, brightness: 0.3),
-                                     .black],
-                            startPoint: UnitPoint(x: 0.5 + 0.35 * sin(time * 0.25), y: 0),
-                            endPoint: UnitPoint(x: 0.5 + 0.35 * cos(time * 0.2), y: 1))
-                        Circle()
-                            .fill(RadialGradient(colors: [Color(hue: t.hue, saturation: 0.9, brightness: 0.9).opacity(0.35), .clear],
-                                                 center: .center, startRadius: 0, endRadius: 220))
-                            .frame(width: 440, height: 440)
-                            .offset(x: 90 * sin(time * 0.4), y: -190 + 40 * cos(time * 0.3))
-                    }
+        GeometryReader { geo in
+            ZStack {
+                // Elegant artwork-colour wash, darker at the bottom like Apple Music.
+                if let t = player.current {
+                    LinearGradient(
+                        colors: [Color(hue: t.hue, saturation: 0.55, brightness: 0.42),
+                                 Color(hue: (t.hue + 0.14).truncatingRemainder(dividingBy: 1),
+                                       saturation: 0.65, brightness: 0.22),
+                                 Color.black.opacity(0.96)],
+                        startPoint: .top, endPoint: .bottom)
+                    .ignoresSafeArea()
+                } else {
+                    Color.black.ignoresSafeArea()
                 }
-                .ignoresSafeArea()
-            }
 
-            if let t = player.current {
-                VStack(spacing: 22) {
-                    Capsule().fill(.white.opacity(0.45)).frame(width: 42, height: 5)
+                if let t = player.current {
+                    let artSize = min(geo.size.width - 56, geo.size.height * 0.42, 350)
+                    VStack(spacing: 0) {
+                        Capsule().fill(.white.opacity(0.45)).frame(width: 40, height: 5)
+                            .padding(.top, 10).padding(.bottom, 18)
+
+                        if let vid = t.youtubeID {
+                            YouTubePlayerView(videoID: vid)
+                                .frame(width: artSize, height: artSize * 0.72)
+                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                .shadow(color: .black.opacity(0.5), radius: 24, y: 14)
+                                .scaleEffect(player.isPlaying ? 1.0 : 0.94)
+                                .animation(.spring(response: 0.55, dampingFraction: 0.8),
+                                           value: player.isPlaying)
+                        } else {
+                            Artwork(track: t, size: artSize, playing: player.isPlaying)
+                                .matchedGeometryEffect(id: "artwork", in: namespace)
+                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                .shadow(color: .black.opacity(0.55), radius: 28, y: 16)
+                                .scaleEffect((player.isPlaying ? 1.0 : 0.9) * (appeared ? 1 : 0.75))
+                                .opacity(appeared ? 1 : 0)
+                                .animation(.spring(response: 0.6, dampingFraction: 0.78),
+                                           value: player.isPlaying)
+                                .onTapGesture(count: 2) { store.toggleFavorite(t) }
+                        }
+
+                        // Title / artist left, favorite right — Apple Music style.
+                        HStack(alignment: .center, spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(t.title)
+                                    .font(.system(size: 21, weight: .bold))
+                                    .foregroundStyle(.white).lineLimit(1)
+                                Text(t.artist)
+                                    .font(.system(size: 17))
+                                    .foregroundStyle(.white.opacity(0.62)).lineLimit(1)
+                            }
+                            Spacer()
+                            Button { store.toggleFavorite(t) } label: {
+                                Image(systemName: store.favorites.contains(t.id) ? "heart.fill" : "heart")
+                                    .font(.system(size: 20, weight: .medium))
+                                    .foregroundStyle(store.favorites.contains(t.id) ? .pink : .white.opacity(0.85))
+                                    .frame(width: 40, height: 40)
+                                    .background(Circle().fill(.white.opacity(0.14)))
+                            }
+                        }
+                        .padding(.top, 26)
+
+                        // Progress
+                        VStack(spacing: 3) {
+                            Slider(value: Binding(
+                                get: { player.progress },
+                                set: { player.seek(to: $0) }),
+                                   in: 0...max(player.duration, 1))
+                                .tint(.white)
+                            HStack {
+                                Text(fmt(player.progress))
+                                Spacer()
+                                Text("-" + fmt(max(player.duration - player.progress, 0)))
+                            }
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.65))
+                        }
+                        .padding(.top, 14)
+
+                        // Main controls: plain, large, centred.
+                        HStack(spacing: 0) {
+                            Button { player.shuffle.toggle() } label: {
+                                Image(systemName: "shuffle")
+                                    .font(.system(size: 17, weight: .semibold))
+                                    .foregroundStyle(player.shuffle ? .pink : .white.opacity(0.75))
+                                    .frame(width: 48, height: 48)
+                            }
+                            Spacer()
+                            Button { player.previous() } label: {
+                                Image(systemName: "backward.fill")
+                                    .font(.system(size: 34))
+                                    .frame(width: 56, height: 56)
+                            }
+                            Spacer()
+                            Button { player.toggle() } label: {
+                                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                                    .font(.system(size: 52))
+                                    .contentTransition(.symbolEffect(.replace))
+                                    .scaleEffect(player.isPlaying ? 1.0 : 0.94)
+                                    .animation(.spring(response: 0.35, dampingFraction: 0.6),
+                                               value: player.isPlaying)
+                                    .frame(width: 72, height: 72)
+                            }
+                            Spacer()
+                            Button { player.next() } label: {
+                                Image(systemName: "forward.fill")
+                                    .font(.system(size: 34))
+                                    .frame(width: 56, height: 56)
+                            }
+                            Spacer()
+                            Button {
+                                player.repeatMode = player.repeatMode == .off ? .all
+                                    : (player.repeatMode == .all ? .one : .off)
+                            } label: {
+                                Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat")
+                                    .font(.system(size: 17, weight: .semibold))
+                                    .foregroundStyle(player.repeatMode == .off ? .white.opacity(0.75) : .pink)
+                                    .frame(width: 48, height: 48)
+                            }
+                        }
+                        .foregroundStyle(.white)
                         .padding(.top, 10)
 
-                    if let vid = t.youtubeID {
-                        YouTubePlayerView(videoID: vid)
-                            .frame(height: 220)
-                            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                .stroke(.white.opacity(0.35), lineWidth: 0.8))
-                    } else {
-                    Artwork(track: t, size: 300, playing: player.isPlaying)
-                        .matchedGeometryEffect(id: "artwork", in: namespace)
-                        .scaleEffect((player.isPlaying ? 1.0 : 0.88) * (appeared ? 1 : 0.7))
-                        .opacity(appeared ? 1 : 0)
-                        .animation(.spring(response: 0.6, dampingFraction: 0.75), value: player.isPlaying)
-                        .onTapGesture(count: 2) { store.toggleFavorite(t) }
-                    }
+                        // Volume
+                        HStack(spacing: 12) {
+                            Image(systemName: "speaker.fill")
+                                .font(.caption).foregroundStyle(.white.opacity(0.6))
+                            VolumeSlider().frame(height: 28)
+                            Image(systemName: "speaker.wave.3.fill")
+                                .font(.caption).foregroundStyle(.white.opacity(0.6))
+                        }
+                        .padding(.top, 16)
 
-                    VStack(spacing: 4) {
-                        MarqueeText(text: t.title)
-                        MarqueeText(text: t.artist, font: .title3)
-                            .opacity(0.8)
-                    }
+                        Spacer(minLength: 8)
 
-                    Equalizer(playing: player.isPlaying, color: .white)
-                        .scaleEffect(1.6)
-
-                    VStack(spacing: 4) {
-                        Slider(value: Binding(
-                            get: { player.progress },
-                            set: { player.seek(to: $0) }),
-                               in: 0...max(player.duration, 1))
-                            .tint(.white)
-                        HStack {
-                            Text(fmt(player.progress))
+                        // Bottom actions — every one works: lyrics sheet,
+                        // real AirPlay route picker, queue sheet.
+                        HStack(spacing: 0) {
+                            bottomButton(icon: "quote.bubble", label: "Lyrics") {
+                                showLyrics = true
+                            }
                             Spacer()
-                            Text("-" + fmt(max(player.duration - player.progress, 0)))
-                        }
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.8))
-                    }
-
-                    HStack(spacing: 34) {
-                        Button {
-                            player.shuffle.toggle()
-                        } label: {
-                            Image(systemName: "shuffle")
-                                .foregroundStyle(player.shuffle ? .pink : .white.opacity(0.7))
-                        }
-                        Button { player.previous() } label: {
-                            Image(systemName: "backward.fill").font(.system(size: 34))
-                        }
-                        Button { player.toggle() } label: {
-                            Image(systemName: player.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                                .font(.system(size: 72))
-                                .contentTransition(.symbolEffect(.replace))
-                                .scaleEffect(player.isPlaying ? 1.0 : 0.94)
-                                .animation(.spring(response: 0.35, dampingFraction: 0.6),
-                                           value: player.isPlaying)
-                        }
-                        Button { player.next() } label: {
-                            Image(systemName: "forward.fill").font(.system(size: 34))
-                        }
-                        Button {
-                            player.repeatMode = player.repeatMode == .off ? .all
-                                : (player.repeatMode == .all ? .one : .off)
-                        } label: {
-                            Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat")
-                                .foregroundStyle(player.repeatMode == .off ? .white.opacity(0.7) : .pink)
-                        }
-                    }
-                    .foregroundStyle(.white)
-
-                    HStack(spacing: 12) {
-                        Image(systemName: "speaker.fill").foregroundStyle(.white.opacity(0.7))
-                        VolumeSlider().frame(height: 28)
-                        Image(systemName: "speaker.wave.3.fill").foregroundStyle(.white.opacity(0.7))
-                    }
-                    HStack(spacing: 16) {
-                        glassButton(icon: store.favorites.contains(t.id) ? "heart.fill" : "heart",
-                                    active: store.favorites.contains(t.id)) {
-                            store.toggleFavorite(t)
-                        }
-                        glassButton(icon: "text.quote", active: showLyrics) {
-                            withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
-                                showLyrics.toggle(); showQueue = false
+                            VStack(spacing: 3) {
+                                RoutePicker().frame(width: 44, height: 34)
+                                Text("AirPlay").font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(.white.opacity(0.75))
+                            }
+                            .frame(width: 76)
+                            Spacer()
+                            bottomButton(icon: "list.bullet", label: "Queue") {
+                                showQueue = true
                             }
                         }
-                        if t.youtubeID == nil && !t.isPreview && !t.urlString.isEmpty {
-                            if let p = store.downloadProgress[t.id] {
-                                VStack(spacing: 2) {
-                                    ProgressView(value: p).frame(width: 44)
-                                    Text("\(Int(p * 100))%").font(.caption2).foregroundStyle(.white)
-                                }.frame(width: 54, height: 54).liquidGlass(radius: 27)
-                            } else if t.isLocal {
-                                glassButton(icon: "checkmark.circle.fill", active: true) { store.removeDownload(t) }
-                            } else {
-                                glassButton(icon: "arrow.down.circle.fill", active: false) { store.downloadTrack(t) }
-                            }
-                        }
-                        RoutePicker().frame(width: 54, height: 54).liquidGlass(radius: 27)
-                        glassButton(icon: "list.bullet", active: showQueue) {
-                            withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
-                                showQueue.toggle(); showLyrics = false
-                            }
-                        }
+                        .padding(.bottom, 14)
                     }
-
-                    if showLyrics {
-                        ScrollView {
-                            Text(t.lyrics.isEmpty ? "No lyrics for this song" : t.lyrics)
-                                .font(.title3.weight(.semibold))
-                                .foregroundStyle(.white)
-                                .multilineTextAlignment(.center)
-                                .frame(maxWidth: .infinity)
-                                .padding(18)
-                        }
-                        .frame(maxHeight: 190)
-                        .liquidGlass(radius: 24)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
-
-                    if showQueue {
-                        ScrollView {
-                            VStack(spacing: 2) {
-                                ForEach(player.queue) { q in
-                                    HStack(spacing: 10) {
-                                        Artwork(track: q, size: 40)
-                                        VStack(alignment: .leading) {
-                                            Text(q.title)
-                                                .foregroundStyle(q.id == t.id ? .pink : .white)
-                                                .lineLimit(1)
-                                            Text(q.artist).font(.caption)
-                                                .foregroundStyle(.white.opacity(0.7)).lineLimit(1)
-                                        }
-                                        Spacer()
-                                        if q.id == t.id { Equalizer(playing: player.isPlaying, color: .white) }
-                                    }
-                                    .padding(.vertical, 5)
-                                    .onTapGesture { player.play(q, queue: player.queue) }
+                    .padding(.horizontal, 28)
+                    .offset(y: dragOffset)
+                    .gesture(
+                        DragGesture()
+                            .onChanged { v in
+                                if v.translation.height > 0 { dragOffset = v.translation.height }
+                            }
+                            .onEnded { v in
+                                if v.translation.height > 130 { dismiss() }
+                                withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
+                                    dragOffset = 0
                                 }
                             }
-                            .padding(14)
-                        }
-                        .frame(maxHeight: 220)
-                        .liquidGlass(radius: 24)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
-
-                    Spacer(minLength: 0)
+                    )
                 }
-                .padding(.horizontal, 26)
-                .offset(y: dragOffset)
-                .gesture(
-                    DragGesture()
-                        .onChanged { v in
-                            if v.translation.height > 0 { dragOffset = v.translation.height }
-                        }
-                        .onEnded { v in
-                            if v.translation.height > 130 { dismiss() }
-                            withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
-                                dragOffset = 0
-                            }
-                        }
-                )
             }
         }
         .onAppear {
             withAnimation(.spring(response: 0.65, dampingFraction: 0.8)) { appeared = true }
         }
+        .sheet(isPresented: $showLyrics) { lyricsSheet }
+        .sheet(isPresented: $showQueue) { queueSheet }
     }
 
-    func glassButton(icon: String, active: Bool, action: @escaping () -> Void) -> some View {
+    func bottomButton(icon: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: icon)
-                .font(.title3)
-                .foregroundStyle(active ? .pink : .white)
-                .frame(width: 54, height: 54)
-                .liquidGlass(radius: 27)
-                .scaleEffect(active ? 1.08 : 1.0)
-                .animation(.spring(response: 0.35, dampingFraction: 0.6), value: active)
+            VStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.system(size: 21, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.9))
+                    .frame(height: 34)
+                Text(label).font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.75))
+            }
+            .frame(width: 76)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: Lyrics sheet (embedded lyrics, else fetched from LRCLIB)
+    @ViewBuilder var lyricsSheet: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    if let t = player.current {
+                        Text(t.title).font(.title3.bold())
+                        Text(t.artist).font(.subheadline).foregroundStyle(.secondary)
+                        if !t.lyrics.isEmpty {
+                            Text(t.lyrics).font(.title3.weight(.semibold))
+                                .multilineTextAlignment(.center)
+                        } else if lyricsLoading {
+                            ProgressView("Finding lyrics…").padding(.top, 30)
+                        } else if let fetchedLyrics, !fetchedLyrics.isEmpty {
+                            Text(fetchedLyrics).font(.title3.weight(.semibold))
+                                .multilineTextAlignment(.center)
+                        } else {
+                            ContentUnavailableView("No lyrics found",
+                                systemImage: "quote.bubble",
+                                description: Text("Lyrics are not available for this song yet."))
+                            Button("Try Again") { Task { await fetchLyrics() } }
+                                .buttonStyle(.borderedProminent).tint(.pink)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .padding(24)
+            }
+            .navigationTitle("Lyrics")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                Button("Done") { showLyrics = false }
+            }
+            .task { await fetchLyrics() }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    func fetchLyrics() async {
+        guard let t = player.current, t.lyrics.isEmpty else { return }
+        lyricsLoading = true
+        defer { lyricsLoading = false }
+        var comps = URLComponents(string: "https://lrclib.net/api/get")!
+        comps.queryItems = [URLQueryItem(name: "artist_name", value: t.artist),
+                            URLQueryItem(name: "track_name", value: t.title)]
+        struct LRCLib: Decodable { var plainLyrics: String?; var syncedLyrics: String? }
+        if let url = comps.url,
+           let (data, _) = try? await URLSession.shared.data(from: url),
+           let resp = try? JSONDecoder().decode(LRCLib.self, from: data) {
+            if let plain = resp.plainLyrics, !plain.isEmpty {
+                fetchedLyrics = plain
+            } else if let synced = resp.syncedLyrics {
+                fetchedLyrics = synced
+                    .replacingOccurrences(of: #"\[\d+:\d+\.\d+\]\s*"#,
+                                          with: "", options: .regularExpression)
+            }
+        }
+    }
+
+    // MARK: Queue sheet (tap any song to play it)
+    @ViewBuilder var queueSheet: some View {
+        NavigationStack {
+            List {
+                Section("Now Playing") {
+                    if let t = player.current {
+                        queueRow(t, isCurrent: true)
+                    }
+                }
+                Section("Up Next") {
+                    ForEach(player.queue.filter { $0.id != player.current?.id }) { q in
+                        queueRow(q, isCurrent: false)
+                    }
+                }
+            }
+            .listStyle(.plain)
+            .navigationTitle("Queue")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                Button("Done") { showQueue = false }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    func queueRow(_ q: Track, isCurrent: Bool) -> some View {
+        HStack(spacing: 11) {
+            Artwork(track: q, size: 44, playing: isCurrent && player.isPlaying)
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(q.title)
+                    .font(.system(size: 15, weight: isCurrent ? .semibold : .medium))
+                    .foregroundStyle(isCurrent ? Color.pink : .primary).lineLimit(1)
+                Text(q.artist).font(.system(size: 13))
+                    .foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer()
+            if isCurrent { Equalizer(playing: player.isPlaying) }
+        }
+        .padding(.vertical, 3)
+        .contentShape(Rectangle())
+        .onTapGesture { player.play(q, queue: player.queue) }
     }
 }
