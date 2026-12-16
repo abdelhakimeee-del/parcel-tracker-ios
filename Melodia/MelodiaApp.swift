@@ -953,10 +953,13 @@ struct MelodiaApp: App {
 // MARK: - Cinematic splash (tap to skip)
 
 struct SplashView: View {
+    @EnvironmentObject var store: MusicStore
     var onFinish: () -> Void
-    @State private var appeared = false
+    @State private var gathered = false
+    @State private var logoIn = false
     @State private var leaving = false
     @State private var finished = false
+    @State private var covers: [String] = []
 
     func finish() {
         guard !finished else { return }
@@ -965,87 +968,121 @@ struct SplashView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { onFinish() }
     }
 
+    /// Real covers: his library first, then his taste catalog.
+    var coverURLs: [String] {
+        var urls = store.songsNewestFirst.compactMap { $0.artworkURLString }
+        urls += covers
+        var seen = Set<String>()
+        return urls.filter { seen.insert($0).inserted }
+    }
+
     var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-            // Slow cinematic colour nebula.
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { ctx in
-                let t = ctx.date.timeIntervalSinceReferenceDate
-                ZStack {
-                    RadialGradient(colors: [Color.pink.opacity(0.50), .clear],
-                                   center: UnitPoint(x: 0.30 + 0.10 * sin(t * 0.6),
-                                                     y: 0.36 + 0.08 * cos(t * 0.5)),
-                                   startRadius: 10, endRadius: 360)
-                    RadialGradient(colors: [Color.purple.opacity(0.45), .clear],
-                                   center: UnitPoint(x: 0.72 + 0.08 * cos(t * 0.5),
-                                                     y: 0.62 + 0.08 * sin(t * 0.45)),
-                                   startRadius: 10, endRadius: 380)
-                }
-                .ignoresSafeArea()
-                .opacity(appeared ? 1 : 0)
-            }
+        GeometryReader { geo in
+            ZStack {
+                Color.black.ignoresSafeArea()
+                RadialGradient(colors: [Color.purple.opacity(0.38), Color.pink.opacity(0.18), .clear],
+                               center: .center, startRadius: 10, endRadius: 420)
+                    .ignoresSafeArea()
+                    .opacity(gathered ? 1 : 0.3)
 
-            VStack(spacing: 30) {
-                // Living waveform inside a Liquid Glass capsule.
-                TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { ctx in
-                    let t = ctx.date.timeIntervalSinceReferenceDate
-                    HStack(alignment: .center, spacing: 6) {
-                        ForEach(0..<17, id: \.self) { i in
-                            let center = 1.0 - abs(Double(i) - 8.0) / 9.0
-                            let wave = 0.30 + 0.70 * abs(sin(t * 3.8 + Double(i) * 0.5)
-                                                          * cos(t * 1.7 + Double(i) * 0.23))
-                            Capsule()
-                                .fill(LinearGradient(
-                                    colors: [Color(red: 1.0, green: 0.30, blue: 0.48),
-                                             Color(red: 0.66, green: 0.30, blue: 1.0)],
-                                    startPoint: .top, endPoint: .bottom))
-                                .frame(width: 7, height: appeared ? 14 + 86 * center * wave : 7)
-                        }
-                    }
-                    .frame(height: 108)
-                    .padding(.horizontal, 30).padding(.vertical, 20)
-                    .liquidGlass(radius: 999)
+                // Album covers fly in from every direction and gather
+                // into a glowing cluster at the centre.
+                ForEach(0..<14, id: \.self) { i in
+                    let angle = Double(i) / 14.0 * 2 * .pi
+                    let startX = cos(angle) * geo.size.width * 0.75
+                    let startY = sin(angle) * geo.size.height * 0.62
+                    let ring = i % 2 == 0 ? 86.0 : 52.0
+                    let endX = cos(angle + 0.4) * ring
+                    let endY = sin(angle + 0.4) * ring * 0.82 - 40
+                    coverTile(i)
+                        .frame(width: i % 3 == 0 ? 74 : 58, height: i % 3 == 0 ? 74 : 58)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .rotationEffect(.degrees(gathered ? Double(i % 5 - 2) * 7 : Double(i) * 24))
+                        .scaleEffect(gathered ? 1 : 0.55)
+                        .opacity(gathered ? (logoIn ? 0.25 : 1) : 0)
+                        .offset(x: gathered ? endX : startX,
+                                y: gathered ? endY : startY)
+                        .animation(.spring(response: 0.85, dampingFraction: 0.78)
+                            .delay(Double(i) * 0.045), value: gathered)
+                        .animation(.easeInOut(duration: 0.5), value: logoIn)
                 }
-                .scaleEffect(appeared ? 1 : 0.55)
-                .opacity(appeared ? 1 : 0)
 
-                VStack(spacing: 10) {
-                    HStack(spacing: 1) {
-                        ForEach(Array("Melodia".enumerated()), id: \.offset) { idx, ch in
-                            Text(String(ch))
-                                .font(.system(size: 52, weight: .bold, design: .rounded))
-                                .foregroundStyle(LinearGradient(
-                                    colors: [.white, Color(red: 1.0, green: 0.55, blue: 0.70)],
-                                    startPoint: .top, endPoint: .bottom))
-                                .opacity(appeared ? 1 : 0)
-                                .offset(y: appeared ? 0 : 30)
-                                .blur(radius: appeared ? 0 : 6)
-                                .animation(.spring(response: 0.55, dampingFraction: 0.72)
-                                    .delay(0.20 + Double(idx) * 0.06), value: appeared)
+                VStack(spacing: 14) {
+                    TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { ctx in
+                        let t = ctx.date.timeIntervalSinceReferenceDate
+                        HStack(alignment: .center, spacing: 5) {
+                            ForEach(0..<13, id: \.self) { i in
+                                let center = 1.0 - abs(Double(i) - 6.0) / 7.0
+                                let wave = 0.30 + 0.70 * abs(sin(t * 3.8 + Double(i) * 0.55))
+                                Capsule()
+                                    .fill(LinearGradient(
+                                        colors: [Color(red: 1.0, green: 0.30, blue: 0.48),
+                                                 Color(red: 0.66, green: 0.30, blue: 1.0)],
+                                        startPoint: .top, endPoint: .bottom))
+                                    .frame(width: 6, height: 10 + 54 * center * wave)
+                            }
                         }
+                        .frame(height: 68)
+                        .padding(.horizontal, 24).padding(.vertical, 14)
+                        .liquidGlass(radius: 999)
                     }
+                    Text("Melodia")
+                        .font(.system(size: 52, weight: .bold, design: .rounded))
+                        .foregroundStyle(LinearGradient(
+                            colors: [.white, Color(red: 1.0, green: 0.55, blue: 0.70)],
+                            startPoint: .top, endPoint: .bottom))
                     Capsule()
                         .fill(LinearGradient(colors: [.pink, .purple],
                                              startPoint: .leading, endPoint: .trailing))
-                        .frame(width: appeared ? 120 : 0, height: 3)
-                        .animation(.easeOut(duration: 0.7).delay(0.65), value: appeared)
+                        .frame(width: logoIn ? 120 : 0, height: 3)
                     Text("Your music, beautifully")
                         .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.white.opacity(0.70))
-                        .opacity(appeared ? 1 : 0)
-                        .animation(.easeOut(duration: 0.6).delay(0.85), value: appeared)
+                        .foregroundStyle(.white.opacity(0.72))
                 }
+                .scaleEffect(logoIn ? 1 : 0.72)
+                .opacity(logoIn ? 1 : 0)
+                .blur(radius: logoIn ? 0 : 8)
+                .offset(y: 54)
             }
-            .scaleEffect(leaving ? 1.22 : 1)
+            .scaleEffect(leaving ? 1.25 : 1)
             .opacity(leaving ? 0 : 1)
             .blur(radius: leaving ? 12 : 0)
         }
         .contentShape(Rectangle())
         .onTapGesture { finish() }
         .onAppear {
-            withAnimation(.spring(response: 0.8, dampingFraction: 0.78)) { appeared = true }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { finish() }
+            gathered = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.85) {
+                withAnimation(.spring(response: 0.65, dampingFraction: 0.78)) { logoIn = true }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.15) { finish() }
+            Task {
+                let songs = await CatalogAPI.search("Flenn Didine Canon 16 SDM Cheb Hasni", limit: 15)
+                await MainActor.run {
+                    covers = songs.compactMap { $0.artworkLarge }
+                }
+            }
         }
+    }
+
+    @ViewBuilder func coverTile(_ i: Int) -> some View {
+        if i < coverURLs.count, let url = URL(string: coverURLs[i]) {
+            AsyncImage(url: url) { img in
+                img.resizable().scaledToFill()
+            } placeholder: { gradientTile(i) }
+        } else {
+            gradientTile(i)
+        }
+    }
+
+    func gradientTile(_ i: Int) -> some View {
+        let hues: [Double] = [0.95, 0.78, 0.62, 0.08, 0.45, 0.88, 0.55]
+        return LinearGradient(
+            colors: [Color(hue: hues[i % hues.count], saturation: 0.8, brightness: 0.95),
+                     Color(hue: hues[(i + 2) % hues.count], saturation: 0.85, brightness: 0.55)],
+            startPoint: .topLeading, endPoint: .bottomTrailing)
+            .overlay(Image(systemName: "music.note")
+                .font(.title3.weight(.semibold)).foregroundStyle(.white.opacity(0.92)))
     }
 }
 
