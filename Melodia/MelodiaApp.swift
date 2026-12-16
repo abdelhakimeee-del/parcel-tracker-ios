@@ -3286,12 +3286,6 @@ struct SearchView: View {
                     _ = store.addCatalogTrack(song.asTrack())
                     player.notice = "Saved to Songs. Catalog songs play inside Melodia; direct MP3/M4A and Free Full songs download for offline."
                 } label: { Label("Download", systemImage: "arrow.down.circle.fill") }
-                NavigationLink {
-                    ArtistPage(artist: song.artistName, cover: song.artworkLarge)
-                } label: { Label("Go to Artist", systemImage: "music.mic") }
-                NavigationLink {
-                    AlbumPage(song: song)
-                } label: { Label("Go to Album", systemImage: "square.stack.fill") }
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 17, weight: .semibold))
