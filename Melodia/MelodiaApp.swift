@@ -956,7 +956,6 @@ struct LibraryView: View {
                     NavigationLink { SongsView() } label: { libraryRow("Songs", "music.note") }
                     NavigationLink { FavoritesView() } label: { libraryRow("Favorites", "heart.fill") }
                     NavigationLink { DownloadedView() } label: { libraryRow("Downloaded", "arrow.down.circle.fill") }
-                    NavigationLink { RadioView() } label: { libraryRow("Radio", "dot.radiowaves.left.and.right") }
                 }
                 Section("Recently Added") {
                     ForEach(store.tracks.prefix(10)) { t in TrackRow(track: t, queue: store.tracks) }
