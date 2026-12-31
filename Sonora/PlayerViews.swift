@@ -97,7 +97,7 @@ struct NowPlayingView: View {
                         Spacer()
                         Button { store.toggleFavorite(t) } label: {
                             Image(systemName: store.isFavorite(t) ? "heart.fill" : "heart")
-                                .foregroundStyle(store.isFavorite(t) ? sonoraAccent : .secondary)
+                                .foregroundStyle(store.isFavorite(t) ? sonoraAccent : Color.secondary)
                                 .font(.title3)
                         }
                     }.padding(.horizontal, 28)
@@ -138,7 +138,7 @@ struct NowPlayingView: View {
                     HStack(spacing: 26) {
                         Button { player.shuffle.toggle() } label: {
                             Image(systemName: "shuffle")
-                                .foregroundStyle(player.shuffle ? sonoraAccent : .secondary)
+                                .foregroundStyle(player.shuffle ? sonoraAccent : Color.secondary)
                         }
                         Button { showLyrics = true } label: {
                             Image(systemName: "quote.bubble").foregroundStyle(.secondary)
@@ -149,7 +149,7 @@ struct NowPlayingView: View {
                         }
                         Button { player.repeatMode = (player.repeatMode + 1) % 3 } label: {
                             Image(systemName: player.repeatMode == 2 ? "repeat.1" : "repeat")
-                                .foregroundStyle(player.repeatMode == 0 ? .secondary : sonoraAccent)
+                                .foregroundStyle(player.repeatMode == 0 ? Color.secondary : sonoraAccent)
                         }
                     }.font(.title3).padding(.bottom, 6)
 
@@ -214,7 +214,7 @@ struct LyricsView: View {
                                     let line = lines[i]
                                     Text(line.text)
                                         .font(.title3.bold())
-                                        .foregroundStyle(i == activeIndex ? .primary : .secondary.opacity(0.55))
+                                        .foregroundStyle(i == activeIndex ? Color.primary : Color.secondary.opacity(0.55))
                                         .scaleEffect(i == activeIndex ? 1.03 : 1, anchor: .leading)
                                         .blur(radius: i == activeIndex ? 0 : 0.4)
                                         .frame(maxWidth: .infinity, alignment: .leading)
