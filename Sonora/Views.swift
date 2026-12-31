@@ -20,6 +20,8 @@ struct ArtworkView: View {
         }
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous)
+            .stroke(Color.white.opacity(0.28), lineWidth: 0.8))
     }
 }
 
@@ -68,7 +70,7 @@ struct TrackRow: View {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             player.play(track, in: list)
         }
-        .sheet(isPresented: $showPlaylists) { AddToPlaylistSheet(track: track) }
+        .sheet(isPresented: $showPlaylists) { AddToPlaylistSheet(track: track).glassSheet() }
     }
     func download() {
         downloading = true
@@ -127,11 +129,12 @@ struct TrackCarousel: View {
             LazyHStack(alignment: .top, spacing: 14) {
                 ForEach(tracks) { t in
                     VStack(alignment: .leading, spacing: 6) {
-                        ArtworkView(url: t.artwork, size: 150, radius: 10)
+                        ArtworkView(url: t.artwork, size: 150, radius: 14)
                         Text(t.title).font(.subheadline).lineLimit(1).frame(width: 150, alignment: .leading)
                         Text(t.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             .frame(width: 150, alignment: .leading)
                     }
+                    .padding(10).liquidGlass(cornerRadius: 20, interactive: true)
                     .modifier(PlayOnTap(track: t, list: tracks))
                 }
             }.padding(.horizontal)
@@ -151,11 +154,12 @@ struct AlbumCard: View {
     var album: AlbumItem
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            ArtworkView(url: album.artwork, size: 150, radius: 10)
+            ArtworkView(url: album.artwork, size: 150, radius: 14)
             Text(album.title).font(.subheadline).lineLimit(1).frame(width: 150, alignment: .leading)
             Text(album.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 .frame(width: 150, alignment: .leading)
         }
+        .padding(10).liquidGlass(cornerRadius: 20, interactive: true)
     }
 }
 
@@ -249,12 +253,13 @@ struct HomeView: View {
                                 ForEach(store.playlists) { p in
                                     NavigationLink { PlaylistDetailView(playlistID: p.id) } label: {
                                         VStack(alignment: .leading, spacing: 6) {
-                                            ArtworkView(url: p.cover, size: 150, radius: 10)
+                                            ArtworkView(url: p.cover, size: 150, radius: 14)
                                             Text(p.name).font(.subheadline).lineLimit(1)
                                                 .frame(width: 150, alignment: .leading)
                                             Text("\(p.tracks.count) songs").font(.caption)
                                                 .foregroundStyle(.secondary)
                                         }
+                                        .padding(10).liquidGlass(cornerRadius: 20, interactive: true)
                                     }.buttonStyle(.plain)
                                 }
                             }.padding(.horizontal)
@@ -311,7 +316,11 @@ struct NewView: View {
                                     Text(hero.artist).foregroundStyle(.white.opacity(0.9))
                                 }.padding()
                             }
-                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous)
+                                .stroke(LinearGradient(colors: [.white.opacity(0.8), .white.opacity(0.15)],
+                                                       startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1))
+                            .shadow(color: .black.opacity(0.22), radius: 18, y: 8)
                             .padding(.horizontal)
                         }.buttonStyle(.plain)
                     }
@@ -335,7 +344,13 @@ struct NewView: View {
                                 Text(g.0).font(.headline).foregroundStyle(.white)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .padding().frame(height: 72)
-                                    .background(g.1.gradient, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    .background(g.1.gradient, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                        .fill(LinearGradient(colors: [.white.opacity(0.35), .clear],
+                                                             startPoint: .top, endPoint: .center)))
+                                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                        .stroke(Color.white.opacity(0.45), lineWidth: 1))
+                                    .shadow(color: g.1.opacity(0.35), radius: 12, y: 6)
                             }
                         }
                     }.padding(.horizontal)
@@ -390,10 +405,9 @@ struct SearchView: View {
                                 let s = scopes[i]
                                 Button(s) { scope = i }
                                     .font(.subheadline.bold())
-                                    .padding(.horizontal, 14).padding(.vertical, 7)
-                                    .background(scope == i ? sonoraAccent : Color.secondary.opacity(0.18),
-                                                in: Capsule())
+                                    .padding(.horizontal, 16).padding(.vertical, 9)
                                     .foregroundStyle(scope == i ? .white : .primary)
+                                    .liquidGlassCapsule(tint: scope == i ? sonoraAccent : nil, interactive: true)
                             }
                         }.padding(.horizontal)
                     }.padding(.vertical, 8)
@@ -443,8 +457,8 @@ struct SearchView: View {
                             ForEach(artists) { a in
                                 NavigationLink { ArtistDetailView(artist: a) } label: {
                                     HStack(spacing: 12) {
-                                        Circle().fill(sonoraAccent.opacity(0.2)).frame(width: 52, height: 52)
-                                            .overlay { Image(systemName: "person.fill").foregroundStyle(sonoraAccent) }
+                                        Image(systemName: "person.fill").foregroundStyle(sonoraAccent)
+                                            .frame(width: 52, height: 52).liquidGlassCircle(tint: sonoraAccent)
                                         VStack(alignment: .leading) {
                                             Text(a.name).foregroundStyle(.primary)
                                             if !a.genre.isEmpty {

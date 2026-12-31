@@ -80,8 +80,8 @@ struct LibraryView: View {
                 Button("Create") { store.createPlaylist(name: newName); newName = "" }
                 Button("Cancel", role: .cancel) {}
             }
-            .sheet(isPresented: $showSpotify) { SpotifyImportSheet() }
-            .sheet(isPresented: $showSettings) { SettingsView() }
+            .sheet(isPresented: $showSpotify) { SpotifyImportSheet().glassSheet() }
+            .sheet(isPresented: $showSettings) { SettingsView().glassSheet() }
             .fileImporter(isPresented: $showImporter, allowedContentTypes: [.audio],
                           allowsMultipleSelection: true) { result in
                 switch result {
@@ -179,18 +179,18 @@ struct PlaylistDetailView: View {
                                     if let first = p.tracks.first { player.play(first, in: p.tracks) }
                                 } label: {
                                     Label("Play", systemImage: "play.fill")
-                                        .frame(maxWidth: .infinity).padding(.vertical, 10)
-                                        .background(sonoraAccent, in: RoundedRectangle(cornerRadius: 10))
+                                        .frame(maxWidth: .infinity).padding(.vertical, 12)
                                         .foregroundStyle(.white).font(.headline)
+                                        .liquidGlassCapsule(tint: sonoraAccent, interactive: true)
                                 }
                                 Button {
                                     player.shuffle = true
                                     if let r = p.tracks.randomElement() { player.play(r, in: p.tracks) }
                                 } label: {
                                     Label("Shuffle", systemImage: "shuffle")
-                                        .frame(maxWidth: .infinity).padding(.vertical, 10)
-                                        .background(Color.secondary.opacity(0.18), in: RoundedRectangle(cornerRadius: 10))
+                                        .frame(maxWidth: .infinity).padding(.vertical, 12)
                                         .foregroundStyle(sonoraAccent).font(.headline)
+                                        .liquidGlassCapsule(interactive: true)
                                 }
                             }
                         }.frame(maxWidth: .infinity).listRowSeparator(.hidden)

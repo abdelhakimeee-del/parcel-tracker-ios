@@ -24,19 +24,19 @@ struct MiniPlayerBar: View {
                     Spacer()
                     Button { player.toggle() } label: {
                         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.title2).foregroundStyle(.primary).frame(width: 44, height: 44)
+                            .font(.title3).foregroundStyle(.primary).frame(width: 42, height: 42)
+                            .liquidGlassCircle()
                     }
                     Button { player.next() } label: {
                         Image(systemName: "forward.fill")
-                            .font(.title3).foregroundStyle(.primary).frame(width: 40, height: 44)
+                            .font(.body).foregroundStyle(.primary).frame(width: 38, height: 38)
+                            .liquidGlassCircle()
                     }
                 }
                 .padding(.horizontal, 12).padding(.vertical, 8)
             }
-            .background(.ultraThinMaterial)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
-            .padding(.horizontal, 10)
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .liquidGlass(cornerRadius: 24, interactive: true)
             .gesture(DragGesture(minimumDistance: 24).onEnded { v in
                 if v.translation.width < -40 { player.next() }
                 else if v.translation.width > 40 { player.previous() }
@@ -85,7 +85,10 @@ struct NowPlayingView: View {
                 VStack(spacing: 18) {
                     Capsule().fill(.secondary.opacity(0.5)).frame(width: 40, height: 5).padding(.top, 10)
                     Spacer(minLength: 4)
-                    ArtworkView(url: t.artwork, size: 300, radius: 14)
+                    ArtworkView(url: t.artwork, size: 300, radius: 22)
+                        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
+                            .stroke(LinearGradient(colors: [.white.opacity(0.7), .white.opacity(0.1)],
+                                                   startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1))
                         .shadow(color: .black.opacity(0.35), radius: 24, y: 12)
                         .scaleEffect(player.isPlaying ? 1 : 0.92)
                         .animation(.spring(response: 0.45, dampingFraction: 0.8), value: player.isPlaying)
@@ -97,8 +100,9 @@ struct NowPlayingView: View {
                         Spacer()
                         Button { store.toggleFavorite(t) } label: {
                             Image(systemName: store.isFavorite(t) ? "heart.fill" : "heart")
-                                .foregroundStyle(store.isFavorite(t) ? sonoraAccent : Color.secondary)
-                                .font(.title3)
+                                .foregroundStyle(store.isFavorite(t) ? sonoraAccent : Color.primary)
+                                .font(.title3).frame(width: 46, height: 46)
+                                .liquidGlassCircle()
                         }
                     }.padding(.horizontal, 28)
 
@@ -116,16 +120,20 @@ struct NowPlayingView: View {
                         }.font(.caption).foregroundStyle(.secondary)
                     }.padding(.horizontal, 28)
 
-                    HStack(spacing: 34) {
+                    HStack(spacing: 22) {
                         Button { player.previous() } label: {
-                            Image(systemName: "backward.fill").font(.title)
+                            Image(systemName: "backward.fill").font(.title2)
+                                .frame(width: 58, height: 58).liquidGlassCircle()
                         }
                         Button { player.toggle() } label: {
                             Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                                .font(.system(size: 54))
+                                .font(.system(size: 36, weight: .semibold))
+                                .frame(width: 78, height: 78)
+                                .liquidGlassCircle(tint: sonoraAccent)
                         }
                         Button { player.next() } label: {
-                            Image(systemName: "forward.fill").font(.title)
+                            Image(systemName: "forward.fill").font(.title2)
+                                .frame(width: 58, height: 58).liquidGlassCircle()
                         }
                     }.foregroundStyle(.primary)
 
@@ -133,7 +141,8 @@ struct NowPlayingView: View {
                         Image(systemName: "speaker.fill").foregroundStyle(.secondary).font(.caption)
                         VolumeSlider().frame(height: 30)
                         Image(systemName: "speaker.wave.3.fill").foregroundStyle(.secondary).font(.caption)
-                    }.padding(.horizontal, 28)
+                    }.padding(.horizontal, 18).padding(.vertical, 6)
+                        .liquidGlassCapsule().padding(.horizontal, 22)
 
                     HStack(spacing: 26) {
                         Button { player.shuffle.toggle() } label: {
@@ -151,20 +160,21 @@ struct NowPlayingView: View {
                             Image(systemName: player.repeatMode == 2 ? "repeat.1" : "repeat")
                                 .foregroundStyle(player.repeatMode == 0 ? Color.secondary : sonoraAccent)
                         }
-                    }.font(.title3).padding(.bottom, 6)
+                    }.font(.title3).padding(.horizontal, 22).padding(.vertical, 12)
+                        .liquidGlassCapsule(interactive: true)
 
                     Text(t.isFull ? "Full track · \(t.source)" : "Preview · \(t.source)")
                         .font(.caption2.bold()).foregroundStyle(.secondary)
-                        .padding(.horizontal, 10).padding(.vertical, 4)
-                        .background(Color.secondary.opacity(0.15), in: Capsule())
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .liquidGlassCapsule()
                     Spacer(minLength: 10)
                 }
             } else {
                 Text("Nothing playing").foregroundStyle(.secondary)
             }
         }
-        .sheet(isPresented: $showLyrics) { LyricsView() }
-        .sheet(isPresented: $showQueue) { QueueView() }
+        .sheet(isPresented: $showLyrics) { LyricsView().glassSheet() }
+        .sheet(isPresented: $showQueue) { QueueView().glassSheet() }
         .gesture(DragGesture(minimumDistance: 40).onEnded { v in
             if v.translation.height > 90 { dismiss() }
         })

@@ -24,19 +24,56 @@ struct ContentView: View {
     @State private var tab = 0
     var body: some View {
         TabView(selection: $tab) {
-            HomeView()
-                .tabItem { Label("Home", systemImage: "house.fill") }.tag(0)
-            NewView()
-                .tabItem { Label("New", systemImage: "square.grid.2x2.fill") }.tag(1)
-            LibraryView()
-                .tabItem { Label("Library", systemImage: "music.note.list") }.tag(2)
-            SearchView()
-                .tabItem { Label("Search", systemImage: "magnifyingglass") }.tag(3)
+            HomeView().tag(0)
+            NewView().tag(1)
+            LibraryView().tag(2)
+            SearchView().tag(3)
         }
+        .toolbar(.hidden, for: .tabBar)
         .overlay(alignment: .bottom) {
-            MiniPlayerBar()
-                .padding(.bottom, 52)
+            VStack(spacing: 10) {
+                MiniPlayerBar()
+                GlassTabBar(tab: $tab)
+            }
+            .padding(.horizontal, 14)
+            .padding(.bottom, 6)
         }
-        .sheet(isPresented: $player.showFull) { NowPlayingView() }
+        .sheet(isPresented: $player.showFull) { NowPlayingView().glassSheet() }
+    }
+}
+
+struct GlassTabBar: View {
+    @Binding var tab: Int
+    let items: [(String, String)] = [
+        ("Home", "house.fill"),
+        ("New", "square.grid.2x2.fill"),
+        ("Library", "music.note.list"),
+        ("Search", "magnifyingglass")
+    ]
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(items.indices, id: \.self) { i in
+                Button {
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { tab = i }
+                } label: {
+                    VStack(spacing: 2) {
+                        Image(systemName: items[i].1).font(.system(size: 19, weight: .semibold))
+                        Text(items[i].0).font(.caption2.weight(.semibold))
+                    }
+                    .foregroundStyle(tab == i ? sonoraAccent : Color.secondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background {
+                        if tab == i {
+                            Capsule().fill(sonoraAccent.opacity(0.16))
+                                .overlay(Capsule().stroke(Color.white.opacity(0.35), lineWidth: 0.8))
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(6)
+        .liquidGlassCapsule(interactive: true)
     }
 }
