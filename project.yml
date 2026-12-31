@@ -8,40 +8,25 @@ targets:
     type: application
     platform: iOS
     sources:
-      - ParcelTracker
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.abdelhakim.parceltracker
-        PRODUCT_NAME: ParcelTracker
-        MARKETING_VERSION: "1.0"
-        CURRENT_PROJECT_VERSION: "1"
-        SWIFT_VERSION: "5.0"
-        TARGETED_DEVICE_FAMILY: "1,2"
-        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        INFOPLIST_KEY_CFBundleDisplayName: "تتبع الطرود"
-        INFOPLIST_KEY_UILaunchStoryboardName: ""
-        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
-        GENERATE_INFOPLIST_FILE: YES
-        CODE_SIGNING_ALLOWED: NO
-        CODE_SIGNING_REQUIRED: NO
-  Melodia:
-    type: application
-    platform: iOS
-    sources:
-      - Melodia
+      - Sonora
+    preBuildScripts:
+      - name: Generate Sonora icon
+        script: python3 scripts/generate_sonora_icon.py
     info:
-      path: Melodia/Info.plist
+      path: Sonora/Info.plist
       properties:
-        CFBundleDisplayName: Melodia
+        CFBundleDisplayName: Sonora
         UILaunchStoryboardName: ""
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         UIBackgroundModes: [audio]
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.abdelhakim.melodia
-        PRODUCT_NAME: Melodia
-        MARKETING_VERSION: "2.6"
-        CURRENT_PROJECT_VERSION: "19"
+        PRODUCT_BUNDLE_IDENTIFIER: com.abdelhakim.sonora
+        PRODUCT_NAME: Sonora
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
