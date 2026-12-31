@@ -284,98 +284,6 @@ struct HomeView: View {
     }
 }
 
-// MARK: - New (Browse)
-
-struct NewView: View {
-    @State private var albums: [AlbumItem] = []
-    @State private var songs: [Track] = []
-    @State private var genreTracks: [Track] = []
-    @State private var genreName = ""
-    let genres: [(String, Color)] = [
-        ("Arabic", .green), ("French", .blue), ("Pop", .pink), ("Hip-Hop/Rap", .orange),
-        ("Electronic", .purple), ("R&B", .red), ("Rock", .gray), ("Latin", .yellow),
-        ("Chill & Lo-Fi", .teal), ("Indie", .indigo), ("Jazz", .brown), ("Fitness", .mint)
-    ]
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("New").font(.largeTitle.bold()).padding(.horizontal).padding(.top, 8)
-                    if let hero = albums.first {
-                        NavigationLink { AlbumDetailView(album: hero) } label: {
-                            ZStack(alignment: .bottomLeading) {
-                                AsyncImage(url: URL(string: hero.artwork)) { img in
-                                    img.resizable().scaledToFill()
-                                } placeholder: { Color.secondary.opacity(0.3) }
-                                .frame(height: 240).clipped()
-                                LinearGradient(colors: [.clear, .black.opacity(0.75)],
-                                               startPoint: .center, endPoint: .bottom)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("FEATURED ALBUM").font(.caption.bold()).foregroundStyle(.white.opacity(0.85))
-                                    Text(hero.title).font(.title2.bold()).foregroundStyle(.white).lineLimit(2)
-                                    Text(hero.artist).foregroundStyle(.white.opacity(0.9))
-                                }.padding()
-                            }
-                            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous)
-                                .stroke(LinearGradient(colors: [.white.opacity(0.8), .white.opacity(0.15)],
-                                                       startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1))
-                            .shadow(color: .black.opacity(0.22), radius: 18, y: 8)
-                            .padding(.horizontal)
-                        }.buttonStyle(.plain)
-                    }
-                    SectionHeader(title: "Top Albums")
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        LazyHStack(spacing: 14) {
-                            ForEach(albums) { a in
-                                NavigationLink { AlbumDetailView(album: a) } label: { AlbumCard(album: a) }
-                                    .buttonStyle(.plain)
-                            }
-                        }.padding(.horizontal)
-                    }
-                    SectionHeader(title: "Browse by Genre")
-                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
-                        ForEach(genres.indices, id: \.self) { gi in
-                            let g = genres[gi]
-                            Button {
-                                genreName = g.0
-                                Task { genreTracks = await Catalog.searchSongs(g.0 + " music") }
-                            } label: {
-                                Text(g.0).font(.headline).foregroundStyle(.white)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding().frame(height: 72)
-                                    .background(g.1.gradient, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                        .fill(LinearGradient(colors: [.white.opacity(0.35), .clear],
-                                                             startPoint: .top, endPoint: .center)))
-                                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                        .stroke(Color.white.opacity(0.45), lineWidth: 1))
-                                    .shadow(color: g.1.opacity(0.35), radius: 12, y: 6)
-                            }
-                        }
-                    }.padding(.horizontal)
-                    if !genreName.isEmpty {
-                        SectionHeader(title: genreName)
-                        ForEach(genreTracks) { t in TrackRow(track: t, list: genreTracks).padding(.horizontal, 4) }
-                    }
-                    if !songs.isEmpty {
-                        SectionHeader(title: "Top Songs")
-                        ForEach(songs.indices, id: \.self) { i in
-                            TrackRow(track: songs[i], list: songs, rank: i + 1).padding(.horizontal, 4)
-                        }
-                    }
-                    Spacer(minLength: 100)
-                }
-            }
-            .navigationBarHidden(true)
-            .task {
-                if albums.isEmpty { albums = await Catalog.topAlbums() }
-                if songs.isEmpty { songs = await Catalog.topSongs() }
-            }
-        }
-    }
-}
-
 // MARK: - Search
 
 struct SearchView: View {
@@ -387,7 +295,7 @@ struct SearchView: View {
     @State private var albums: [AlbumItem] = []
     @State private var artists: [ArtistItem] = []
     @State private var searching = false
-    let scopes = ["Top Results", "Songs", "Full Tracks", "Albums", "Artists", "Your Library"]
+    let scopes = ["Full Tracks", "Top Results", "Songs (Previews)", "Albums", "Artists", "Your Library"]
     var libraryMatches: [Track] {
         store.allLibraryTracks.filter {
             query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)
@@ -433,15 +341,15 @@ struct SearchView: View {
                     } else if searching {
                         HStack { Spacer(); ProgressView().padding(30); Spacer() }
                     } else {
-                        if scope == 0 || scope == 1 {
-                            if !songs.isEmpty { SectionHeader(title: "Songs") }
+                        if scope == 1 || scope == 2 {
+                            if !songs.isEmpty { SectionHeader(title: "Songs (Previews)") }
                             ForEach(songs) { t in TrackRow(track: t, list: songs).padding(.horizontal, 4) }
                         }
-                        if scope == 0 || scope == 2 {
+                        if scope == 0 || scope == 1 {
                             if !full.isEmpty { SectionHeader(title: "Full Tracks") }
                             ForEach(full) { t in TrackRow(track: t, list: full).padding(.horizontal, 4) }
                         }
-                        if scope == 0 || scope == 3 {
+                        if scope == 1 || scope == 3 {
                             if !albums.isEmpty { SectionHeader(title: "Albums") }
                             ScrollView(.horizontal, showsIndicators: false) {
                                 LazyHStack(spacing: 14) {
@@ -452,7 +360,7 @@ struct SearchView: View {
                                 }.padding(.horizontal)
                             }
                         }
-                        if scope == 0 || scope == 4 {
+                        if scope == 1 || scope == 4 {
                             if !artists.isEmpty { SectionHeader(title: "Artists") }
                             ForEach(artists) { a in
                                 NavigationLink { ArtistDetailView(artist: a) } label: {

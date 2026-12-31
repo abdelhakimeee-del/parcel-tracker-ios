@@ -25,7 +25,7 @@ struct ContentView: View {
     var body: some View {
         TabView(selection: $tab) {
             HomeView().tag(0)
-            NewView().tag(1)
+            DownloadView().tag(1)
             LibraryView().tag(2)
             SearchView().tag(3)
         }
@@ -46,7 +46,7 @@ struct GlassTabBar: View {
     @Binding var tab: Int
     let items: [(String, String)] = [
         ("Home", "house.fill"),
-        ("New", "square.grid.2x2.fill"),
+        ("Download", "arrow.down.circle.fill"),
         ("Library", "music.note.list"),
         ("Search", "magnifyingglass")
     ]
