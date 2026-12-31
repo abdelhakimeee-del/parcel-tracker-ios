@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 struct LibraryView: View {
@@ -228,7 +229,6 @@ struct PlaylistDetailView: View {
                             Button { newName = p.name; renaming = true } label: {
                                 Label("Rename", systemImage: "pencil")
                             }
-                            EditButton()
                         } label: { Image(systemName: "ellipsis.circle") }
                     }
                 }

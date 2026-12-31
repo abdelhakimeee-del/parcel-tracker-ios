@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import AVKit
 import MediaPlayer
 
@@ -209,7 +210,8 @@ struct LyricsView: View {
                     ScrollViewReader { proxy in
                         ScrollView {
                             LazyVStack(alignment: .leading, spacing: 16) {
-                                ForEach(Array(lines.enumerated()), id: \.element.id) { i, line in
+                                ForEach(lines.indices, id: \.self) { i in
+                                    let line = lines[i]
                                     Text(line.text)
                                         .font(.title3.bold())
                                         .foregroundStyle(i == activeIndex ? .primary : .secondary.opacity(0.55))
@@ -245,8 +247,8 @@ struct QueueView: View {
                     Section("Now Playing") { TrackRow(track: t, list: player.queue) }
                 }
                 Section("Up Next") {
-                    ForEach(Array(player.queue.enumerated()), id: \.element.id) { i, t in
-                        if i != player.index { TrackRow(track: t, list: player.queue) }
+                    ForEach(player.queue.indices, id: \.self) { i in
+                        if i != player.index { TrackRow(track: player.queue[i], list: player.queue) }
                     }
                     .onMove { from, to in player.moveQueue(from: from, to: to) }
                 }

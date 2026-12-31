@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 struct ArtworkView: View {
@@ -233,8 +234,8 @@ struct HomeView: View {
                         SectionHeader(title: "Top Picks")
                         TrackCarousel(tracks: Array(top.prefix(8)))
                         SectionHeader(title: "Top Songs")
-                        ForEach(Array(top.enumerated()), id: \.element.id) { i, t in
-                            TrackRow(track: t, list: top, rank: i + 1).padding(.horizontal, 4)
+                        ForEach(top.indices, id: \.self) { i in
+                            TrackRow(track: top[i], list: top, rank: i + 1).padding(.horizontal, 4)
                         }
                     }
                     if !store.recents.isEmpty {
@@ -325,7 +326,8 @@ struct NewView: View {
                     }
                     SectionHeader(title: "Browse by Genre")
                     LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
-                        ForEach(genres, id: \.0) { g in
+                        ForEach(genres.indices, id: \.self) { gi in
+                            let g = genres[gi]
                             Button {
                                 genreName = g.0
                                 Task { genreTracks = await Catalog.searchSongs(g.0 + " music") }
@@ -343,8 +345,8 @@ struct NewView: View {
                     }
                     if !songs.isEmpty {
                         SectionHeader(title: "Top Songs")
-                        ForEach(Array(songs.enumerated()), id: \.element.id) { i, t in
-                            TrackRow(track: t, list: songs, rank: i + 1).padding(.horizontal, 4)
+                        ForEach(songs.indices, id: \.self) { i in
+                            TrackRow(track: songs[i], list: songs, rank: i + 1).padding(.horizontal, 4)
                         }
                     }
                     Spacer(minLength: 100)
@@ -384,7 +386,8 @@ struct SearchView: View {
                     Text("Search").font(.largeTitle.bold()).padding(.horizontal).padding(.top, 8)
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
-                            ForEach(Array(scopes.enumerated()), id: \.offset) { i, s in
+                            ForEach(scopes.indices, id: \.self) { i in
+                                let s = scopes[i]
                                 Button(s) { scope = i }
                                     .font(.subheadline.bold())
                                     .padding(.horizontal, 14).padding(.vertical, 7)

@@ -12,6 +12,11 @@ targets:
     preBuildScripts:
       - name: Generate Sonora icon
         script: python3 scripts/generate_sonora_icon.py
+      - name: Typecheck Sonora
+        script: |
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          xcrun swiftc -typecheck -sdk "$SDK" -target arm64-apple-ios17.0 Sonora/*.swift 2>&1 | grep -E "error:" | head -40 | while IFS= read -r line; do echo "::error::$line"; done
+          true
     info:
       path: Sonora/Info.plist
       properties:
